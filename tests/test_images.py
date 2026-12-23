@@ -153,3 +153,25 @@ async def test_check_marks_cloudflare_unavailable_without_generating(settings):
 
     await studio.check()
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_check_probes_on_a_fresh_machine(settings, monkeypatch):
+    """A low monotonic clock (fresh container) must not skip the first probe."""
+    monkeypatch.setattr("app.images.time.monotonic", lambda: 5.0)
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(
+            401, json={"success": False, "errors": [{"message": "Authentication error"}]}
+        )
+
+    studio = _studio(
+        settings,
+        handler,
+        cloudflare_api_token="cf-token",
+        cloudflare_account_id="acct-1",
+    )
+    status = await studio.check()
+    assert calls and status["cloudflare_available"] is False

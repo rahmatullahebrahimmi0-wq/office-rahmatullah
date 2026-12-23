@@ -51,7 +51,7 @@ class ImageStudio:
         )
         self._cooldown = cloudflare_cooldown
         self._cloudflare_blocked_until = 0.0
-        self._probe_at = 0.0
+        self._probe_at: float | None = None
         self.last_error = ""
         self.last_provider = ""
 
@@ -95,7 +95,11 @@ class ImageStudio:
         """Cheap permission probe: an empty request fails auth before generating."""
         if not self.cloudflare_configured:
             return self.status()
-        if not force and time.monotonic() < self._probe_at + 600:
+        if (
+            not force
+            and self._probe_at is not None
+            and time.monotonic() < self._probe_at + 600
+        ):
             return self.status()
         self._probe_at = time.monotonic()
         url = (
