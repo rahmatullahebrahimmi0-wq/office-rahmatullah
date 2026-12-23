@@ -28,14 +28,41 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_list(name: str, default: str = "") -> tuple[str, ...]:
+    raw = os.getenv(name, default)
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
 @dataclass(frozen=True)
 class Settings:
+    groq_api_key: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_model: str = "llama-3.3-70b-versatile"
+    groq_fallback_models: tuple[str, ...] = (
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
+    )
+    groq_stt_model: str = "whisper-large-v3"
+    groq_voice_max_tokens: int = 700
     openrouter_api_key: str = ""
     openrouter_model: str = "z-ai/glm-5.3:free"
     pollinations_model: str = "openai-fast"
     pollinations_min_interval: float = 46.0
     pollinations_endpoint: str = "https://text.pollinations.ai/openai"
     pollinations_image_endpoint: str = "https://image.pollinations.ai/prompt"
+    cloudflare_api_token: str = ""
+    cloudflare_account_id: str = ""
+    cloudflare_image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    cloudflare_image_steps: int = 4
+    cloudflare_base_url: str = "https://api.cloudflare.com/client/v4"
+    image_provider: str = "auto"
+    mobilerun_api_key: str = ""
+    mobilerun_base_url: str = "https://api.mobilerun.ai/v1"
+    mobilerun_device_id: str = ""
+    mobilerun_model: str = "mobilerun/mobile-agent-fast"
+    mobilerun_max_steps: int = 40
+    mobilerun_wait_seconds: float = 90.0
     composio_api_key: str = ""
     composio_base_url: str = "https://backend.composio.dev/api/v3"
     composio_user_id: str = ""
@@ -57,6 +84,15 @@ class Settings:
     @classmethod
     def load(cls) -> "Settings":
         return cls(
+            groq_api_key=_env("GROQ_API_KEY"),
+            groq_base_url=_env("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/"),
+            groq_model=_env("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            groq_fallback_models=_env_list(
+                "GROQ_FALLBACK_MODELS",
+                "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b",
+            ),
+            groq_stt_model=_env("GROQ_STT_MODEL", "whisper-large-v3"),
+            groq_voice_max_tokens=_env_int("GROQ_VOICE_MAX_TOKENS", 700),
             openrouter_api_key=_env("OPENROUTER_API_KEY"),
             openrouter_model=_env("OPENROUTER_MODEL", "z-ai/glm-5.3:free"),
             pollinations_model=_env("POLLINATIONS_MODEL", "openai-fast"),
@@ -67,6 +103,24 @@ class Settings:
             pollinations_image_endpoint=_env(
                 "POLLINATIONS_IMAGE_ENDPOINT", "https://image.pollinations.ai/prompt"
             ),
+            cloudflare_api_token=_env("CLOUDFLARE_API_TOKEN"),
+            cloudflare_account_id=_env("CLOUDFLARE_ACCOUNT_ID"),
+            cloudflare_image_model=_env(
+                "CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"
+            ),
+            cloudflare_image_steps=_env_int("CLOUDFLARE_IMAGE_STEPS", 4),
+            cloudflare_base_url=_env(
+                "CLOUDFLARE_BASE_URL", "https://api.cloudflare.com/client/v4"
+            ).rstrip("/"),
+            image_provider=_env("IMAGE_PROVIDER", "auto").lower(),
+            mobilerun_api_key=_env("MOBILERUN_API_KEY"),
+            mobilerun_base_url=_env(
+                "MOBILERUN_BASE_URL", "https://api.mobilerun.ai/v1"
+            ).rstrip("/"),
+            mobilerun_device_id=_env("MOBILERUN_DEVICE_ID"),
+            mobilerun_model=_env("MOBILERUN_MODEL", "mobilerun/mobile-agent-fast"),
+            mobilerun_max_steps=_env_int("MOBILERUN_MAX_STEPS", 40),
+            mobilerun_wait_seconds=_env_float("MOBILERUN_WAIT_SECONDS", 90.0),
             composio_api_key=_env("COMPOSIO_API_KEY"),
             composio_base_url=_env(
                 "COMPOSIO_BASE_URL", "https://backend.composio.dev/api/v3"

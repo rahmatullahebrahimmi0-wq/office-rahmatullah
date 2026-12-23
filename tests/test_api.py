@@ -272,3 +272,47 @@ def test_schedule_networks_are_validated_and_persisted(client):
         },
     )
     assert invalid.status_code == 422
+
+
+def test_status_reports_voice_image_and_mobile_providers(client):
+    test_client, _llm = client
+    status = test_client.get("/api/status").json()
+    assert status["llm"]["provider"] == "fake"
+    assert "images" in status
+    assert status["images"]["fallback"] == "pollinations"
+    assert "mobile" in status
+    assert status["mobile"]["configured"] is False
+
+
+def test_instant_chat_returns_fast_reply(client):
+    test_client, _llm = client
+    response = test_client.post(
+        "/api/chat/instant",
+        json={"message": "سلام مدیر، امروز چه خبر؟", "history": []},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["reply"]
+    assert payload["provider"] == "fake"
+    assert "roundtrip_ms" in payload
+    assert "fast" in payload
+
+
+def test_instant_chat_rejects_empty_message(client):
+    test_client, _llm = client
+    response = test_client.post("/api/chat/instant", json={"message": ""})
+    assert response.status_code == 422
+
+
+def test_voice_transcribe_endpoint_uses_llm(client):
+    test_client, llm = client
+    response = test_client.post(
+        "/api/voice/transcribe",
+        files={"file": ("voice.webm", b"fake-audio", "audio/webm")},
+        data={"language": "fa"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["text"] == "سلام مدیر"
+    assert payload["model"] == "whisper-large-v3"
+    assert llm.transcribed[0] == b"fake-audio"

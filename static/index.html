@@ -249,7 +249,10 @@
               <button class="composer-send" id="chatSend" type="submit" aria-label="ارسال پیام">↗</button>
             </form>
             <div class="composer-foot">
-              <span id="voiceHint">میکروفون از Web Speech API مرورگر استفاده می‌کند.</span>
+              <button class="composer-fast" id="chatFast" type="button" aria-pressed="true" title="پاسخ کوتاه و سریع مدیر با Groq، بدون اجرای کامل کارمندان">
+                ⚡ پاسخ فوری
+              </button>
+              <span id="voiceHint">گفتار با Whisper Groq به متن تبدیل می‌شود.</span>
               <span class="muted small" id="chatCharCount">۰</span>
             </div>
           </section>
@@ -567,12 +570,16 @@
           <section class="panel">
             <header class="panel-heading"><div><span class="eyebrow">حساب‌های ابری</span><h2>اتصال ابزارها</h2></div><span class="badge" id="toolCount">—</span></header>
             <div class="connections-grid" id="settingsConnections"></div>
+            <div class="mobile-devices" id="settingsDevices"></div>
           </section>
           <section class="panel">
             <header class="panel-heading"><div><span class="eyebrow">راهنما</span><h2>چه چیزی را بررسی کنیم؟</h2></div></header>
             <div class="settings-note" id="settingsNote"></div>
             <div class="tool-summary" id="toolSummary">
               <div><span>هوش مصنوعی</span><strong id="llmSummary">—</strong></div>
+              <div><span>صدای Groq</span><strong id="voiceSummary">—</strong></div>
+              <div><span>تصویر Cloudflare</span><strong id="imageSummary">—</strong></div>
+              <div><span>گوشی MobileRun</span><strong id="mobileSummary">—</strong></div>
               <div><span>Composio</span><strong id="composioSummary">—</strong></div>
               <div><span>اجرای ابزار</span><strong id="execSummary">—</strong></div>
               <div><span>استودیوی بامیان</span><strong id="bamyanSummary">—</strong></div>
@@ -584,15 +591,15 @@
     </main>
 
     <footer class="footer">
-      <span>اتاق کار رحمت‌الله · دفتر کار هوشمند · نسخهٔ ۱.۲</span>
+      <span>اتاق کار رحمت‌الله · دفتر کار هوشمند · نسخهٔ ۱.۳</span>
       <span class="dot-sep" aria-hidden="true">·</span>
-      <span>FastAPI + Pollinations + Bamyan Cinema + Composio</span>
+      <span>FastAPI + Groq + Cloudflare + MobileRun + Bamyan Cinema + Composio</span>
     </footer>
   </div>
 
   <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
   <noscript><div class="noscript">برای استفاده از دفتر هوشمند، جاوااسکریپت مرورگر را فعال کنید.</div></noscript>
-  <script src="/static/app.js?v=1.7" defer></script>
+  <script src="/static/app.js?v=1.8" defer></script>
 </body>
 </html>

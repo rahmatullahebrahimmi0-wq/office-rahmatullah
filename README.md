@@ -77,9 +77,12 @@
 
 - رابط فارسی RTL با طراحی تیره و طلایی، کارت کارمندان، تایم‌لاین زنده و پاسخ نهایی.
 - اجرای مرحله‌به‌مرحله با گزارش مستقل هر کارمند و امکان توقف کار.
-- پشتیبانی از **OpenRouter** (اولویت) و **Pollinations** رایگان (پیش‌فرض).
+- مغز سه‌لایه: **Groq** (اولویت، پاسخ زیر یک ثانیه) ← **OpenRouter** ← **Pollinations** رایگان.
+- مکالمهٔ فوری و صوتی مدیر دفتر: تبدیل گفتار با **Whisper large-v3** در Groq و پاسخ کوتاه با مدل Groq.
+- ساخت تصویر با **Cloudflare Workers AI** و بازگشت خودکار به Pollinations در صورت نبود مجوز.
+- کنترل گوشی واقعی با **MobileRun**: مرورگر، فیسبوک شخصی و یوتیوب از طریق ابزارهای `mobile_*`.
 - انتظار هوشمند هنگام رسیدن به محدودیت رایگان Pollinations و تلاش دوباره.
-- ۲۳ ابزار اجرایی: جست‌وجو، فایل، تصویر، درایو، جیمیل، تلگرام، فیسبوک، یوتیوب، گیت‌هاب، بامیان و زمان‌بند.
+- ۲۷ ابزار اجرایی: جست‌وجو، فایل، تصویر، درایو، جیمیل، تلگرام، فیسبوک، یوتیوب، گیت‌هاب، گوشی، بامیان و زمان‌بند.
 - ساخت پروژهٔ کدنویسی در پوشهٔ کار و انتشار خودکار آن در گیت‌هاب.
 - ساخت سریال ویدیویی، پیگیری صف و انتشار در YouTube / Google Drive / Telegram از طریق بامیان.
 - زمان‌بند روزانه/هفتگی با اجرای فوری، فعال/غیرفعال‌سازی، حذف و نمایش آخرین اجرا.
@@ -128,7 +131,21 @@ uvicorn app.main:app --host 0.0.0.0 --port 12000
 
 | متغیر | پیش‌فرض | توضیح |
 | --- | --- | --- |
-| `OPENROUTER_API_KEY` | خالی | اگر تنظیم شود، مدل اصلی OpenRouter می‌شود. |
+| `GROQ_API_KEY` | خالی | مغز اصلی و تبدیل گفتار؛ اگر تنظیم شود همهٔ پاسخ‌ها از Groq می‌آید. |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | مدل گفتگو. اگر حساب Groq این مدل را نداشته باشد، به‌طور خودکار مدل بعدی انتخاب می‌شود. |
+| `GROQ_FALLBACK_MODELS` | `openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b` | مدل‌های جانشین Groq. |
+| `GROQ_STT_MODEL` | `whisper-large-v3` | مدل تبدیل گفتار به متن. |
+| `GROQ_VOICE_MAX_TOKENS` | `700` | سقف توکن پاسخ فوری صوتی (برای سرعت). |
+| `CLOUDFLARE_API_TOKEN` | خالی | توکن Cloudflare با مجوز **Workers AI**. |
+| `CLOUDFLARE_ACCOUNT_ID` | خالی | شناسهٔ حساب Cloudflare. |
+| `CLOUDFLARE_IMAGE_MODEL` | `@cf/black-forest-labs/flux-1-schnell` | مدل تصویر Workers AI. |
+| `IMAGE_PROVIDER` | `auto` | `auto` یا `cloudflare` یا `pollinations`. |
+| `MOBILERUN_API_KEY` | خالی | کلید MobileRun برای کنترل گوشی (`dr_sk_...`). |
+| `MOBILERUN_DEVICE_ID` | خالی | گوشی پیش‌فرض؛ خالی باشد اولین گوشی آماده انتخاب می‌شود. |
+| `MOBILERUN_MODEL` | `mobilerun/mobile-agent-fast` | مدل اجرای کار روی گوشی. |
+| `MOBILERUN_MAX_STEPS` | `40` | حداکثر گام‌های اجرای کار روی گوشی. |
+| `MOBILERUN_WAIT_SECONDS` | `90` | مدت انتظار برای نتیجهٔ کار گوشی. |
+| `OPENROUTER_API_KEY` | خالی | پشتیبان اول اگر Groq نبود. |
 | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` | مدل رایگان OpenRouter. |
 | `POLLINATIONS_MODEL` | `openai-fast` | مدل رایگان Pollinations. |
 | `POLLINATIONS_MIN_INTERVAL` | `46` | فاصلهٔ ایمن بین درخواست‌های رایگان Pollinations (ثانیه). |
@@ -167,6 +184,26 @@ uvicorn app.main:app --host 0.0.0.0 --port 12000
 - بایگانی محلی همیشه در دسترس است.
 
 ---
+
+## Groq: مکالمهٔ فوری و صوتی
+
+1. کلید را از <https://console.groq.com/keys> بگیرید و در Secrets یا `.env` بگذارید.
+2. برنامه در شروع، فهرست مدل‌های حساب را می‌خواند و اولین مدل موجود را انتخاب می‌کند؛ اگر `llama-3.3-70b-versatile` در حساب شما نبود، مدل‌های `GROQ_FALLBACK_MODELS` به‌کار می‌روند.
+3. دکمهٔ میکروفون در صفحهٔ گفتگو صدا را با `whisper-large-v3` به متن تبدیل می‌کند و پاسخ مدیر را زیر دو ثانیه می‌آورد.
+4. برای کارهای چندمرحله‌ای، دکمهٔ «⚡ پاسخ فوری» را خاموش کنید تا هفت کارمند کار را اجرا کنند.
+
+## Cloudflare Workers AI: ساخت سریع تصویر
+
+1. توکن API را در <https://dash.cloudflare.com/profile/api-tokens> بسازید و مجوز **Workers AI: Read** را به آن بدهید.
+2. `CLOUDFLARE_API_TOKEN` و `CLOUDFLARE_ACCOUNT_ID` را تنظیم کنید.
+3. اگر Workers AI اجازه نداد، برنامه به‌طور خودکار با Pollinations تصویر می‌سازد و در صفحهٔ تنظیمات همین وضعیت را نشان می‌دهد.
+
+## MobileRun: کنترل گوشی واقعی
+
+1. کلید را از <https://cloud.mobilerun.ai/api-keys> بگیرید (`dr_sk_...`).
+2. در کنسول MobileRun یک گوشی بسازید یا گوشی خودتان را وصل کنید.
+3. ابزارهای `mobile_browser`، `mobile_facebook`، `mobile_youtube` و `mobile_devices` به کارمندان برنامه‌نویس، شبکه‌های اجتماعی و پژوهشگر وصل شده‌اند.
+4. اگر `MOBILERUN_DEVICE_ID` خالی باشد، اولین گوشی آماده انتخاب می‌شود.
 
 ## گیت‌هاب و انتشار پروژه
 
@@ -259,7 +296,10 @@ curl -X POST http://localhost:12000/api/schedules \
 | GET | `/` | رابط فارسی |
 | GET | `/api/health` | سلامت سرویس |
 | GET | `/api/employees` | فهرست هفت کارمند و ابزارهایشان |
-| GET | `/api/status` | وضعیت LLM، Composio، بامیان و زمان‌بند |
+| GET | `/api/status` | وضعیت Groq، تصویر Cloudflare، MobileRun، Composio، بامیان و زمان‌بند |
+| POST | `/api/chat/instant` | پاسخ فوری مدیر با Groq (بدون اجرای کارمندان) |
+| POST | `/api/voice/transcribe` | تبدیل گفتار به متن با Whisper |
+| GET | `/api/mobile/devices` | گوشی‌های MobileRun و وضعیتشان |
 | GET | `/api/tasks?limit=20` | تاریخچهٔ کارها |
 | POST | `/api/tasks` | شروع کار جدید |
 | GET | `/api/tasks/{id}` | جزئیات کار و گام‌ها |
@@ -285,7 +325,9 @@ office-rahmatullah/
 │   ├── orchestrator.py    # حلقهٔ چندعاملی، ساخت نقشه، اجرای گام‌ها
 │   ├── employees.py       # هفت کارمند و کاتالوگ ابزار
 │   ├── tools.py           # ۲۳ ابزار و اجرای امن آن‌ها
-│   ├── llm.py             # OpenRouter / Pollinations و انتظار محدودیت
+│   ├── llm.py             # Groq / OpenRouter / Pollinations و Whisper
+│   ├── images.py          # Cloudflare Workers AI با بازگشت به Pollinations
+│   ├── mobilerun.py       # کلاینت گوشی MobileRun
 │   ├── composio_client.py # اتصال به Composio
 │   ├── bamyan.py          # کلاینت بامیان سینما
 │   ├── scheduler.py       # زمان‌بند و محاسبهٔ اجرای بعدی
@@ -295,7 +337,7 @@ office-rahmatullah/
 │   ├── index.html         # رابط فارسی RTL
 │   ├── styles.css         # طراحی تیره/طلایی
 │   └── app.js             # تایم‌لاین زنده، زمان‌بند، اتصال‌ها
-├── tests/                 # ۶۱ تست با pytest
+├── tests/                 # ۸۵ تست با pytest
 ├── .env.example
 ├── Dockerfile
 ├── requirements.txt

@@ -63,12 +63,15 @@ EMPLOYEES: tuple[Employee, ...] = (
             "web_search",
             "github_publish_project",
             "github_list_repos",
+            "mobile_browser",
+            "mobile_devices",
         ),
         skills=("Python و FastAPI", "طراحی پروژه", "بررسی وابستگی و API", "انتشار در GitHub"),
         prompt=(
             "تو کدنویس و مسئول گیت‌هاب دفتر هستی. پروژه را از صفر طراحی می‌کنی، ساختار فایل‌ها را می‌سازی، "
             "وابستگی‌ها و قرارداد APIها را بررسی می‌کنی و کد را در فایل‌های محلی پروژه ذخیره می‌کنی. "
             "برای انتشار، از ابزار github_publish_project استفاده کن تا مخزن ساخته شود و همهٔ فایل‌های پوشه آپلود شوند. "
+            "برای تست یا کنترل مرورگر روی گوشی از ابزار mobile_browser استفاده کن. "
             "کد باید خوانا، امن و قابل اجرا باشد؛ دستور اجرا و متغیرهای محیطی لازم را در README بنویس. "
             "اگر انتشار یا اتصال گیت‌هاب انجام نشد، علت دقیق و راه‌حل را گزارش بده."
         ),
@@ -85,6 +88,7 @@ EMPLOYEES: tuple[Employee, ...] = (
             "cinema_create_series",
             "cinema_project_status",
             "cinema_publish",
+            "mobile_youtube",
         ),
         skills=("داستان‌سرایی سریالی", "تولید ویدیو", "مدیریت صف استودیو", "انتشار ویدیو"),
         prompt=(
@@ -106,6 +110,10 @@ EMPLOYEES: tuple[Employee, ...] = (
             "facebook_post",
             "telegram_send",
             "youtube_upload",
+            "mobile_facebook",
+            "mobile_youtube",
+            "mobile_browser",
+            "mobile_devices",
             "cinema_publish",
             "gmail_send",
             "gmail_inbox",
@@ -119,6 +127,7 @@ EMPLOYEES: tuple[Employee, ...] = (
             "فقط با دستور صریح کاربر یا زمان‌بند فعال، منتشر می‌کنی. برای جیمیل، گیرنده و متن را یک‌بار مرور کن "
             "و نتیجهٔ ارسال را دقیق گزارش بده. برای انتشار ویدیو، ابتدا شناسهٔ پروژهٔ بامیان "
             "را از همکار سینما بگیر و از ابزار انتشار همان استودیو استفاده کن. "
+            "برای کار روی گوشی (فیسبوک شخصی، یوتیوب و مرورگر) از ابزارهای mobile_facebook، mobile_youtube و mobile_browser استفاده کن. "
             "برای تکرار روزانه، با ابزار schedule_job یک زمان‌بندی واقعی بساز و ساعت و روزها را دقیق ثبت کن. "
             "نتیجهٔ هر کانال (موفق یا خطا) را جداگانه گزارش بده و هرگز موفقیت را از خودت نساز."
         ),
@@ -130,7 +139,7 @@ EMPLOYEES: tuple[Employee, ...] = (
         tagline="وب را جست‌وجو می‌کند، ترجمهٔ دقیق می‌دهد و ایمیل‌های جیمیل را مدیریت می‌کند.",
         emoji="🔎",
         accent="#5eead4",
-        tools=("web_search", "web_fetch"),
+        tools=("web_search", "web_fetch", "mobile_browser"),
         skills=("جست‌وجوی زنده", "راستی‌آزمایی منابع", "تحلیل و خلاصه‌سازی"),
         prompt=(
             "تو جستجوگر وب و پژوهشگر دفتر هستی. با ابزار جست‌وجو اطلاعات تازه را پیدا می‌کنی، "

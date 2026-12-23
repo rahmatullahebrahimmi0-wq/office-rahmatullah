@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.composio_client import ComposioError
-from app.llm import LLMReply
+from app.llm import LLMReply, Transcription
 
 
 class ScriptedLLM:
@@ -37,6 +37,16 @@ class ScriptedLLM:
             "pollinations_model": "fake-model",
             "last_used": None,
         }
+
+    async def transcribe(
+        self,
+        audio: bytes,
+        filename: str = "voice.webm",
+        language: str = "fa",
+        content_type: str = "audio/webm",
+    ) -> Transcription:
+        self.transcribed = (audio, filename, language)
+        return Transcription(text="سلام مدیر", model="whisper-large-v3", latency_ms=120)
 
     async def aclose(self) -> None:
         return None

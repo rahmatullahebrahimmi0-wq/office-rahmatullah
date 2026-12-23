@@ -25,6 +25,8 @@ from .bamyan import (
 )
 from .composio_client import ComposioClient, ComposioError
 from .config import Settings
+from .images import ImageError
+from .mobilerun import MobileRunError
 from .scheduler import ScheduleError
 from .utils import decode_bing_url, has_persian, html_to_text, truncate
 
@@ -74,6 +76,8 @@ class ToolContext:
     http: httpx.AsyncClient
     bamyan: BamyanClient | None = None
     scheduler: Any = None
+    images: Any = None
+    mobile: Any = None
 
     @property
     def task_dir(self) -> Path:
@@ -105,7 +109,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         ToolSpec(
             id="generate_image",
             label="ساخت تصویر",
-            description="ساخت تصویر با Pollinations از روی پرامپت انگلیسی و ذخیرهٔ آن در پوشهٔ کار.",
+            description="ساخت تصویر سریع با Cloudflare Workers AI (و در صورت خطا با Pollinations) از روی پرامپت انگلیسی.",
             fields={
                 "prompt": "پرامپت دقیق انگلیسی تصویر (الزامی)",
                 "size": "اندازه مثل 1024x1024 (اختیاری)",
@@ -242,6 +246,47 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             },
             agents=("social",),
             kind="composio",
+        ),
+        ToolSpec(
+            id="mobile_browser",
+            label="کنترل مرورگر روی گوشی",
+            description="اجرای کار مرورگری روی گوشی واقعی با MobileRun: باز کردن سایت، جست‌وجو، خواندن صفحه و ثبت نتیجه.",
+            fields={
+                "task": "کاری که مرورگر گوشی باید انجام دهد (الزامی)",
+                "device_id": "شناسهٔ گوشی (اختیاری؛ پیش‌فرض از تنظیمات)",
+            },
+            agents=("engineer", "researcher", "social"),
+            kind="mobile",
+        ),
+        ToolSpec(
+            id="mobile_facebook",
+            label="فیسبوک شخصی روی گوشی",
+            description="اجرای کار در اپلیکیشن فیسبوک شخصی روی گوشی با MobileRun: انتشار پست، پاسخ به پیام و مدیریت صفحه.",
+            fields={
+                "task": "کاری که در فیسبوک شخصی انجام شود (الزامی)",
+                "device_id": "شناسهٔ گوشی (اختیاری)",
+            },
+            agents=("social",),
+            kind="mobile",
+        ),
+        ToolSpec(
+            id="mobile_youtube",
+            label="یوتیوب روی گوشی",
+            description="اجرای کار در اپلیکیشن یوتیوب روی گوشی با MobileRun: جست‌وجو، تماشا، لایک و مدیریت کانال.",
+            fields={
+                "task": "کاری که در یوتیوب انجام شود (الزامی)",
+                "device_id": "شناسهٔ گوشی (اختیاری)",
+            },
+            agents=("social", "cinema"),
+            kind="mobile",
+        ),
+        ToolSpec(
+            id="mobile_devices",
+            label="گوشی‌های MobileRun",
+            description="فهرست گوشی‌های آماده در حساب MobileRun و وضعیت هر کدام.",
+            fields={},
+            agents=("engineer", "social"),
+            kind="mobile",
         ),
         ToolSpec(
             id="cinema_status",
@@ -753,33 +798,39 @@ async def _generate_image(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome
     width = min(max(width, 256), 1536)
     height = min(max(height, 256), 1536)
 
-    endpoint = ctx.settings.pollinations_image_endpoint.rstrip("/")
-    url = (
-        f"{endpoint}/{urllib.parse.quote(prompt)}"
-        f"?width={width}&height={height}&nologo=true&model=flux&seed={int(time.time()) % 100000}"
-    )
-    response = await ctx.http.get(url, timeout=150.0)
-    if response.status_code >= 400:
+    if ctx.images is None:
+        return ToolOutcome(False, "سرویس تصویر تنظیم نشده است.")
+    try:
+        result = await ctx.images.generate(prompt, width=width, height=height)
+    except ImageError as exc:
         return ToolOutcome(
             False,
-            f"سرویس تصویر با کد {response.status_code} پاسخ داد.",
-            detail=response.text[:300],
+            exc.message,
+            detail=exc.hint,
+            meta={"code": "image", "hint": exc.hint},
         )
-    content_type = response.headers.get("content-type", "")
-    if "image" not in content_type:
-        return ToolOutcome(False, "پاسخ سرویس تصویر، تصویر معتبر نبود.", detail=content_type)
+    except httpx.HTTPError as exc:
+        return ToolOutcome(False, f"سرویس تصویر پاسخ نداد: {exc}")
 
-    name = f"image-{time.strftime('%H%M%S')}-{int(time.time() * 1000) % 1000}.jpg"
+    suffix = ".png" if "png" in result.content_type else ".jpg"
+    name = f"image-{time.strftime('%H%M%S')}-{int(time.time() * 1000) % 1000}{suffix}"
     target = _resolve_workspace_path(ctx, name)
-    target.write_bytes(response.content)
+    target.write_bytes(result.content)
     relative = target.relative_to(ctx.task_dir).as_posix()
     public_url = f"/files/{ctx.task_id}/{relative}"
+    provider_label = "Cloudflare Workers AI" if result.provider == "cloudflare" else "Pollinations"
     return ToolOutcome(
         True,
-        f"تصویر ساخته و ذخیره شد ({len(response.content) // 1024} کیلوبایت).",
-        detail=f"پرامپت: {prompt}\nفایل: {relative}\n\n![تصویر ساخته‌شده]({public_url})",
-        payload={"path": relative, "url": public_url, "prompt": prompt},
-        meta={"image_url": public_url},
+        f"تصویر با {provider_label} ساخته و ذخیره شد ({len(result.content) // 1024} کیلوبایت).",
+        detail=f"پرامپت: {prompt}\nمدل: {result.model}\nفایل: {relative}\n\n![تصویر ساخته‌شده]({public_url})",
+        payload={
+            "path": relative,
+            "url": public_url,
+            "prompt": prompt,
+            "provider": result.provider,
+            "model": result.model,
+        },
+        meta={"image_url": public_url, "provider": result.provider, "model": result.model},
     )
 
 
@@ -1642,6 +1693,138 @@ async def _youtube_upload(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome
     return outcome
 
 
+# ------------------------------- mobile -------------------------------
+
+
+def _require_mobile(ctx: ToolContext) -> Any:
+    if ctx.mobile is None:
+        raise MobileRunError("کلاینت MobileRun تنظیم نشده است.", code="missing_client")
+    return ctx.mobile
+
+
+async def _run_mobile(
+    ctx: ToolContext,
+    args: dict[str, Any],
+    *,
+    instruction: str,
+    label: str,
+) -> ToolOutcome:
+    task = str(args.get("task") or "").strip()
+    if len(task) < 3:
+        return ToolOutcome(False, f"متن کار برای {label} خیلی کوتاه است.")
+    device_id = str(args.get("device_id") or "").strip()
+    try:
+        mobile = _require_mobile(ctx)
+        result = await mobile.run_task(f"{instruction}\n\nکار: {task}", device_id=device_id)
+    except MobileRunError as exc:
+        return ToolOutcome(
+            False,
+            exc.message,
+            detail=exc.hint,
+            meta={"code": exc.code, "hint": exc.hint},
+        )
+
+    task_id = str(result.get("id") or "")
+    status = str(result.get("status") or "queued")
+    succeeded = result.get("succeeded")
+    output = str(result.get("output") or "").strip()
+    message = str(result.get("message") or "").strip()
+    detail_lines = [
+        f"شناسهٔ کار: {task_id}",
+        f"گوشی: {result.get('device_id') or device_id or 'پیش‌فرض'}",
+        f"وضعیت: {status}",
+    ]
+    if output:
+        detail_lines.append(f"خروجی:\n{truncate(output, 3000)}")
+    if message:
+        detail_lines.append(f"پیام: {message}")
+    detail = "\n".join(detail_lines)
+
+    if succeeded is False or status.lower() in {"failed", "error", "cancelled", "canceled"}:
+        return ToolOutcome(
+            False,
+            f"{label} روی گوشی کامل نشد ({status}).",
+            detail=detail,
+            payload=result,
+            meta={"task_id": task_id, "code": "mobile_task"},
+        )
+    if succeeded is True or status.lower() in {"completed", "succeeded", "success", "done"}:
+        summary = f"{label} روی گوشی انجام شد."
+        if output:
+            summary += f" {truncate(output, 160)}"
+        return ToolOutcome(
+            True,
+            summary,
+            detail=detail,
+            payload=result,
+            meta={"task_id": task_id},
+        )
+    return ToolOutcome(
+        True,
+        f"{label} روی گوشی ثبت شد و در حال اجراست ({status}).",
+        detail=detail + "\n\nبرای پیگیری، شناسهٔ کار را در پنل MobileRun ببینید.",
+        payload=result,
+        meta={"task_id": task_id, "pending": True},
+    )
+
+
+async def _mobile_browser(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+    return await _run_mobile(
+        ctx,
+        args,
+        instruction="روی گوشی، مرورگر کروم را باز کن و این کار را انجام بده.",
+        label="کنترل مرورگر",
+    )
+
+
+async def _mobile_facebook(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+    return await _run_mobile(
+        ctx,
+        args,
+        instruction="روی گوشی، اپلیکیشن فیسبوک با حساب شخصی را باز کن و این کار را انجام بده.",
+        label="فیسبوک شخصی",
+    )
+
+
+async def _mobile_youtube(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+    return await _run_mobile(
+        ctx,
+        args,
+        instruction="روی گوشی، اپلیکیشن یوتیوب را باز کن و این کار را انجام بده.",
+        label="یوتیوب",
+    )
+
+
+async def _mobile_devices(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+    try:
+        mobile = _require_mobile(ctx)
+        devices = await mobile.list_devices()
+    except MobileRunError as exc:
+        return ToolOutcome(
+            False,
+            exc.message,
+            detail=exc.hint,
+            meta={"code": exc.code, "hint": exc.hint},
+        )
+    if not devices:
+        return ToolOutcome(
+            True,
+            "هیچ گوشی‌ای در حساب MobileRun ثبت نشده است.",
+            detail="در cloud.mobilerun.ai یک گوشی بسازید یا گوشی خودتان را وصل کنید.",
+            payload=[],
+        )
+    lines = [
+        f"- {device['name']} | {device['platform'] or '—'} | {device['status'] or '—'} | {device['id']}"
+        for device in devices
+    ]
+    return ToolOutcome(
+        True,
+        f"{len(devices)} گوشی در MobileRun آماده است.",
+        detail="\n".join(lines),
+        payload=devices,
+    )
+
+
 # ------------------------------- scheduler -------------------------------
 
 
@@ -1777,6 +1960,10 @@ _HANDLERS: dict[str, Callable[[dict[str, Any], ToolContext], Awaitable[ToolOutco
     "telegram_send": _telegram_send,
     "facebook_post": _facebook_post,
     "youtube_upload": _youtube_upload,
+    "mobile_browser": _mobile_browser,
+    "mobile_facebook": _mobile_facebook,
+    "mobile_youtube": _mobile_youtube,
+    "mobile_devices": _mobile_devices,
     "cinema_status": _cinema_status,
     "cinema_create_series": _cinema_create_series,
     "cinema_project_status": _cinema_project_status,
