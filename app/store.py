@@ -1,0 +1,435 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any
+
+from .utils import new_id, now_iso
+
+TASK_FIELDS = {
+    "status",
+    "summary",
+    "plan_json",
+    "final_answer",
+    "error",
+    "started_at",
+    "finished_at",
+    "duration_ms",
+}
+
+STEP_FIELDS = {
+    "status",
+    "tool",
+    "tool_input",
+    "tool_ok",
+    "tool_summary",
+    "tool_detail",
+    "report",
+    "error",
+    "started_at",
+    "finished_at",
+    "duration_ms",
+}
+
+SCHEDULE_FIELDS = {
+    "name",
+    "prompt",
+    "time_of_day",
+    "days_json",
+    "timezone",
+    "enabled",
+    "updated_at",
+    "last_run_at",
+    "next_run_at",
+    "last_task_id",
+}
+
+
+class Store:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY,
+                    prompt TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    summary TEXT DEFAULT '',
+                    plan_json TEXT DEFAULT '',
+                    final_answer TEXT DEFAULT '',
+                    error TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    started_at TEXT DEFAULT '',
+                    finished_at TEXT DEFAULT '',
+                    duration_ms INTEGER DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS steps (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL,
+                    idx INTEGER NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    agent_name TEXT NOT NULL,
+                    title TEXT DEFAULT '',
+                    instruction TEXT DEFAULT '',
+                    tool TEXT DEFAULT '',
+                    tool_input TEXT DEFAULT '',
+                    status TEXT NOT NULL,
+                    tool_ok INTEGER,
+                    tool_summary TEXT DEFAULT '',
+                    tool_detail TEXT DEFAULT '',
+                    report TEXT DEFAULT '',
+                    error TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    started_at TEXT DEFAULT '',
+                    finished_at TEXT DEFAULT '',
+                    duration_ms INTEGER DEFAULT 0,
+                    FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_steps_task ON steps (task_id, idx);
+                CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks (created_at DESC);
+                CREATE TABLE IF NOT EXISTS schedules (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    time_of_day TEXT NOT NULL,
+                    days_json TEXT NOT NULL DEFAULT '[]',
+                    timezone TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    last_run_at TEXT DEFAULT '',
+                    next_run_at TEXT DEFAULT '',
+                    last_task_id TEXT DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS schedule_runs (
+                    id TEXT PRIMARY KEY,
+                    schedule_id TEXT NOT NULL,
+                    task_id TEXT DEFAULT '',
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (schedule_id) REFERENCES schedules (id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_schedules_due
+                    ON schedules (enabled, next_run_at);
+                CREATE INDEX IF NOT EXISTS idx_schedule_runs
+                    ON schedule_runs (schedule_id, created_at DESC);
+                """
+            )
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # ----------------------------- tasks -----------------------------
+
+    def create_task(self, prompt: str) -> dict[str, Any]:
+        task_id = new_id("tsk_")
+        created_at = now_iso()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO tasks (id, prompt, status, created_at) VALUES (?, ?, ?, ?)",
+                (task_id, prompt, "queued", created_at),
+            )
+            self._conn.commit()
+        return self.get_task(task_id)
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return _task_row(row) if row else None
+
+    def list_tasks(self, limit: int = 20) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [_task_row(row, brief=True) for row in rows]
+
+    def update_task(self, task_id: str, **fields: Any) -> None:
+        clean = {key: value for key, value in fields.items() if key in TASK_FIELDS}
+        if not clean:
+            return
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE tasks SET {assignments} WHERE id = ?",
+                (*clean.values(), task_id),
+            )
+            self._conn.commit()
+
+    def count_tasks(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) AS total FROM tasks").fetchone()
+        return int(row["total"]) if row else 0
+
+    # ----------------------------- steps -----------------------------
+
+    def create_step(
+        self,
+        *,
+        task_id: str,
+        idx: int,
+        agent_id: str,
+        agent_name: str,
+        title: str,
+        instruction: str,
+        tool: str = "",
+        tool_input: dict | None = None,
+    ) -> dict[str, Any]:
+        step_id = new_id("stp_")
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO steps
+                    (id, task_id, idx, agent_id, agent_name, title, instruction, tool,
+                     tool_input, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    step_id,
+                    task_id,
+                    idx,
+                    agent_id,
+                    agent_name,
+                    title,
+                    instruction,
+                    tool,
+                    json.dumps(tool_input or {}, ensure_ascii=False),
+                    "pending",
+                    now_iso(),
+                ),
+            )
+            self._conn.commit()
+        return self.get_step(step_id)
+
+    def get_step(self, step_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute("SELECT * FROM steps WHERE id = ?", (step_id,)).fetchone()
+        return _step_row(row) if row else None
+
+    def list_steps(self, task_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM steps WHERE task_id = ? ORDER BY idx ASC", (task_id,)
+        ).fetchall()
+        return [_step_row(row) for row in rows]
+
+    def update_step(self, step_id: str, **fields: Any) -> None:
+        clean = {key: value for key, value in fields.items() if key in STEP_FIELDS}
+        if not clean:
+            return
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE steps SET {assignments} WHERE id = ?",
+                (*clean.values(), step_id),
+            )
+            self._conn.commit()
+
+    # ---------------------------- schedules ----------------------------
+
+    def create_schedule(
+        self,
+        *,
+        name: str,
+        prompt: str,
+        time_of_day: str,
+        days: list[int],
+        timezone: str,
+        enabled: bool,
+        next_run_at: str,
+    ) -> dict[str, Any]:
+        schedule_id = new_id("sch_")
+        timestamp = now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO schedules
+                    (id, name, prompt, time_of_day, days_json, timezone, enabled,
+                     created_at, updated_at, next_run_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    schedule_id,
+                    name,
+                    prompt,
+                    time_of_day,
+                    json.dumps(sorted(set(days))),
+                    timezone,
+                    1 if enabled else 0,
+                    timestamp,
+                    timestamp,
+                    next_run_at,
+                ),
+            )
+            self._conn.commit()
+        return self.get_schedule(schedule_id) or {}
+
+    def get_schedule(self, schedule_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM schedules WHERE id = ?", (schedule_id,)
+        ).fetchone()
+        return _schedule_row(row) if row else None
+
+    def list_schedules(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM schedules ORDER BY time_of_day ASC, created_at ASC"
+        ).fetchall()
+        return [_schedule_row(row) for row in rows]
+
+    def update_schedule(self, schedule_id: str, **fields: Any) -> None:
+        clean = {key: value for key, value in fields.items() if key in SCHEDULE_FIELDS}
+        if not clean:
+            return
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE schedules SET {assignments} WHERE id = ?",
+                (*clean.values(), schedule_id),
+            )
+            self._conn.commit()
+
+    def delete_schedule(self, schedule_id: str) -> bool:
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM schedules WHERE id = ?", (schedule_id,)
+            )
+            self._conn.execute(
+                "DELETE FROM schedule_runs WHERE schedule_id = ?", (schedule_id,)
+            )
+            self._conn.commit()
+        return cursor.rowcount > 0
+
+    def due_schedules(self, now_iso_value: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT * FROM schedules
+            WHERE enabled = 1 AND next_run_at != '' AND next_run_at <= ?
+            ORDER BY next_run_at ASC
+            """,
+            (now_iso_value,),
+        ).fetchall()
+        return [_schedule_row(row) for row in rows]
+
+    def add_schedule_run(
+        self, schedule_id: str, task_id: str, status: str = "started"
+    ) -> dict[str, Any]:
+        run_id = new_id("run_")
+        created_at = now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO schedule_runs (id, schedule_id, task_id, status, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (run_id, schedule_id, task_id, status, created_at),
+            )
+            self._conn.commit()
+        return {
+            "id": run_id,
+            "schedule_id": schedule_id,
+            "task_id": task_id,
+            "status": status,
+            "created_at": created_at,
+        }
+
+    def list_schedule_runs(self, schedule_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM schedule_runs WHERE schedule_id = ? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (schedule_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_interrupted_tasks(self) -> int:
+        with self._lock:
+            cursor = self._conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'failed',
+                    error = ?,
+                    finished_at = ?
+                WHERE status IN ('queued', 'running')
+                """,
+                ("اجرای این کار با راه‌اندازی مجدد سرور قطع شد.", now_iso()),
+            )
+            self._conn.commit()
+        return cursor.rowcount
+
+
+def _task_row(row: sqlite3.Row, brief: bool = False) -> dict[str, Any]:
+    task = {
+        "id": row["id"],
+        "prompt": row["prompt"],
+        "status": row["status"],
+        "summary": row["summary"] or "",
+        "created_at": row["created_at"],
+        "started_at": row["started_at"] or "",
+        "finished_at": row["finished_at"] or "",
+        "duration_ms": row["duration_ms"] or 0,
+        "error": row["error"] or "",
+        "final_answer": row["final_answer"] or "",
+    }
+    plan_json = row["plan_json"] or ""
+    task["plan"] = _load_json(plan_json, {})
+    if brief:
+        task["final_answer"] = task["final_answer"][:400]
+    return task
+
+
+def _schedule_row(row: sqlite3.Row) -> dict[str, Any]:
+    days = _load_json(row["days_json"] or "[]", [])
+    if not isinstance(days, list):
+        days = []
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "prompt": row["prompt"],
+        "time_of_day": row["time_of_day"],
+        "days": [int(day) for day in days if str(day).isdigit()],
+        "timezone": row["timezone"],
+        "enabled": bool(row["enabled"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "last_run_at": row["last_run_at"] or "",
+        "next_run_at": row["next_run_at"] or "",
+        "last_task_id": row["last_task_id"] or "",
+    }
+
+
+def _step_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "task_id": row["task_id"],
+        "idx": row["idx"],
+        "agent_id": row["agent_id"],
+        "agent_name": row["agent_name"],
+        "title": row["title"] or "",
+        "instruction": row["instruction"] or "",
+        "tool": row["tool"] or "",
+        "tool_input": _load_json(row["tool_input"] or "", {}),
+        "status": row["status"],
+        "tool_ok": None if row["tool_ok"] is None else bool(row["tool_ok"]),
+        "tool_summary": row["tool_summary"] or "",
+        "tool_detail": row["tool_detail"] or "",
+        "report": row["report"] or "",
+        "error": row["error"] or "",
+        "created_at": row["created_at"],
+        "started_at": row["started_at"] or "",
+        "finished_at": row["finished_at"] or "",
+        "duration_ms": row["duration_ms"] or 0,
+    }
+
+
+def _load_json(raw: str, fallback: Any) -> Any:
+    if not raw:
+        return fallback
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return fallback

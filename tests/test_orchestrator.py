@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from app.composio_client import ComposioError
+from app.orchestrator import EventBus, Orchestrator
+from app.store import Store
+from tests.conftest import bing_html
+from tests.fakes import FakeComposio, ScriptedLLM
+
+
+def _orchestrator(settings, tmp_path, llm, handler=None, composio=None) -> Orchestrator:
+    def fallback(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, text="not found")
+
+    store = Store(tmp_path / "office.db")
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler or fallback))
+    return Orchestrator(
+        settings=settings,
+        store=store,
+        llm=llm,
+        composio=composio or FakeComposio(),
+        bus=EventBus(),
+        http=http,
+    )
+
+
+async def _run(orch: Orchestrator, prompt: str) -> tuple[str, list[dict]]:
+    task = orch.start(prompt)
+    queue = await orch.bus.subscribe(task["id"])
+    runner = orch._running[task["id"]]
+    await asyncio.wait_for(runner, timeout=10)
+    events = []
+    while not queue.empty():
+        events.append(queue.get_nowait())
+    return task["id"], events
+
+
+def _plan(steps: list[dict], summary: str = "نقشهٔ آزمایشی") -> str:
+    return json.dumps({"summary": summary, "steps": steps}, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_full_pipeline_with_search_and_reports(settings, tmp_path):
+    html = bing_html(
+        [
+            {"title": "منبع یک", "url": "https://example.com/a", "snippet": "دربارهٔ هوش مصنوعی"},
+            {"title": "منبع دو", "url": "https://example.com/b", "snippet": "روندهای ۲۰۲۶"},
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=html)
+
+    plan = _plan(
+        [
+            {
+                "agent": "researcher",
+                "title": "پژوهش زنده",
+                "instruction": "دربارهٔ هوش مصنوعی جست‌وجو کن",
+                "tool": "web_search",
+                "tool_input": {"query": "هوش مصنوعی ۲۰۲۶", "limit": 2},
+            },
+            {
+                "agent": "writer",
+                "title": "نگارش گزارش",
+                "instruction": "گزارش نهایی را بنویس",
+                "tool": "none",
+                "tool_input": {},
+            },
+        ]
+    )
+    llm = ScriptedLLM([plan, "گزارش پژوهش با دو منبع.", "گزارش نویسنده بر اساس پژوهش.", "پاسخ نهایی اتاق."])
+    orch = _orchestrator(settings, tmp_path, llm, handler)
+
+    task_id, events = await _run(orch, "دربارهٔ هوش مصنوعی گزارش بنویس")
+
+    task = orch.store.get_task(task_id)
+    steps = orch.store.list_steps(task_id)
+    types = [event["type"] for event in events]
+
+    assert task["status"] == "completed"
+    assert task["final_answer"] == "پاسخ نهایی اتاق."
+    assert len(steps) == 2
+    assert steps[0]["tool"] == "web_search"
+    assert steps[0]["tool_ok"] is True
+    assert "example.com/a" in steps[0]["tool_detail"]
+    assert steps[1]["status"] == "completed"
+    assert "plan.created" in types
+    assert types.count("step.started") == 2
+    assert types.count("step.completed") == 2
+    assert types[-1] == "task.completed"
+
+
+@pytest.mark.asyncio
+async def test_previous_report_placeholder_is_used_by_tool(settings, tmp_path):
+    plan = _plan(
+        [
+            {
+                "agent": "writer",
+                "title": "تولید متن",
+                "instruction": "متن گزارش را بنویس",
+                "tool": "none",
+                "tool_input": {},
+            },
+            {
+                "agent": "archivist",
+                "title": "ذخیرهٔ فایل",
+                "instruction": "متن را در فایل ذخیره کن",
+                "tool": "save_file",
+                "tool_input": {"path": "report.md", "content": "{{previous_report}}"},
+            },
+        ]
+    )
+    llm = ScriptedLLM([plan, "متن تولیدشده برای ذخیره", "فایل ذخیره شد.", "نتیجهٔ نهایی"])
+    orch = _orchestrator(settings, tmp_path, llm)
+
+    task_id, _events = await _run(orch, "یک گزارش بنویس و ذخیره کن")
+
+    steps = orch.store.list_steps(task_id)
+    saved = settings.workspace_dir / task_id / "report.md"
+    assert steps[1]["tool"] == "save_file"
+    assert steps[1]["tool_ok"] is True
+    assert saved.read_text(encoding="utf-8") == "متن تولیدشده برای ذخیره"
+    assert "report.md" in steps[1]["report"] or "ذخیره" in steps[1]["report"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_planner_output_falls_back_to_simple_plan(settings, tmp_path):
+    llm = ScriptedLLM(["من JSON نمی‌دهم", "پاسخ کارمند", "پاسخ نهایی"])
+    orch = _orchestrator(settings, tmp_path, llm)
+
+    task_id, _events = await _run(orch, "یک متن کوتاه بنویس")
+
+    task = orch.store.get_task(task_id)
+    steps = orch.store.list_steps(task_id)
+    assert task["status"] == "completed"
+    assert task["plan"]["summary"].startswith("اجرای سادهٔ درخواست")
+    assert len(steps) == 1
+    assert steps[0]["agent_id"] == "writer"
+
+
+@pytest.mark.asyncio
+async def test_unknown_agent_and_tool_are_sanitized(settings, tmp_path):
+    plan = _plan(
+        [
+            {
+                "agent": "unknown-person",
+                "title": "کار نامشخص",
+                "instruction": "هر کاری",
+                "tool": "telegram_send",
+                "tool_input": {"chat_id": 1, "text": "x"},
+            }
+        ]
+    )
+    llm = ScriptedLLM([plan, "گزارش مدیر", "نهایی"])
+    orch = _orchestrator(settings, tmp_path, llm)
+
+    task_id, _events = await _run(orch, "یک کار")
+
+    steps = orch.store.list_steps(task_id)
+    assert steps[0]["agent_id"] == "manager"
+    assert steps[0]["tool"] == ""
+    assert steps[0]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_tool_failure_is_reported_but_task_completes(settings, tmp_path):
+    plan = _plan(
+        [
+            {
+                "agent": "social",
+                "title": "ارسال ایمیل",
+                "instruction": "ایمیل را بفرست",
+                "tool": "gmail_send",
+                "tool_input": {
+                    "to": "user@example.com",
+                    "subject": "سلام",
+                    "body": "متن",
+                },
+            }
+        ]
+    )
+    composio = FakeComposio(
+        execute_error=ComposioError(
+            "حساب جیمیل در Composio متصل نیست؛ برای اجرا ابتدا آن را وصل کنید.",
+            code="not_connected",
+            hint="از دکمهٔ اتصال استفاده کنید.",
+        )
+    )
+    llm = ScriptedLLM([plan, "ایمیل ارسال نشد؛ متن آماده است.", "نتیجه با محدودیت."])
+    orch = _orchestrator(settings, tmp_path, llm, composio=composio)
+
+    task_id, events = await _run(orch, "برای مدیر ایمیل بفرست")
+
+    task = orch.store.get_task(task_id)
+    steps = orch.store.list_steps(task_id)
+    tool_events = [event for event in events if event["type"] == "step.tool"]
+
+    assert task["status"] == "completed"
+    assert steps[0]["tool_ok"] is False
+    assert "متصل نیست" in steps[0]["tool_summary"]
+    assert tool_events[0]["data"]["ok"] is False
+    assert task["final_answer"] == "نتیجه با محدودیت."

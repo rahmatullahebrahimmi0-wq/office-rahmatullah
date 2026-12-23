@@ -1,0 +1,407 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
+
+from .bamyan import BamyanClient
+from .composio_client import OFFICE_TOOLKITS, ComposioClient, ComposioError
+from .config import BASE_DIR, Settings
+from .employees import EMPLOYEES, employees_public
+from .llm import LLMClient
+from .orchestrator import EventBus, Orchestrator
+from .scheduler import ScheduleError, Scheduler
+from .store import Store
+from .tools import TOOL_SPECS, tools_public
+from .utils import now_iso
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+logger = logging.getLogger("office")
+
+STATIC_DIR = BASE_DIR / "static"
+APP_VERSION = "1.1.0"
+TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+
+
+class TaskCreate(BaseModel):
+    prompt: str = Field(min_length=2, max_length=8000)
+
+    @field_validator("prompt")
+    @classmethod
+    def _clean_prompt(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("متن دستور خیلی کوتاه است.")
+        return cleaned
+
+
+class ScheduleCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    prompt: str = Field(min_length=5, max_length=4000)
+    time: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    days: list[int] = []
+    enabled: bool = True
+
+    @field_validator("days")
+    @classmethod
+    def _valid_days(cls, value: list[int]) -> list[int]:
+        if any(day < 1 or day > 7 for day in value):
+            raise ValueError("روزهای هفته باید بین ۱ تا ۷ باشند.")
+        return sorted(set(value))
+
+
+class ScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    prompt: str | None = Field(default=None, min_length=5, max_length=4000)
+    time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    days: list[int] | None = None
+    enabled: bool | None = None
+
+    @field_validator("days")
+    @classmethod
+    def _valid_days_update(cls, value: list[int] | None) -> list[int] | None:
+        if value is None:
+            return None
+        if any(day < 1 or day > 7 for day in value):
+            raise ValueError("روزهای هفته باید بین ۱ تا ۷ باشند.")
+        return sorted(set(value))
+
+
+def create_app(
+    settings: Settings | None = None,
+    llm: Any | None = None,
+    composio: Any | None = None,
+    store: Store | None = None,
+    bamyan: Any | None = None,
+) -> FastAPI:
+    resolved_settings = settings or Settings.load()
+    resolved_settings.ensure_dirs()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.settings = resolved_settings
+        app.state.store = store or Store(resolved_settings.db_path)
+        interrupted = app.state.store.mark_interrupted_tasks()
+        if interrupted:
+            logger.info("Marked %s interrupted task(s) as failed", interrupted)
+        app.state.llm = llm or LLMClient(resolved_settings)
+        app.state.composio = composio or ComposioClient(resolved_settings)
+        app.state.bamyan = bamyan or BamyanClient(resolved_settings)
+        app.state.http = httpx.AsyncClient(
+            timeout=httpx.Timeout(resolved_settings.request_timeout, connect=20.0),
+            headers={"User-Agent": "office-rahmatullah/1.0"},
+        )
+        app.state.bus = EventBus()
+        app.state.orchestrator = Orchestrator(
+            settings=resolved_settings,
+            store=app.state.store,
+            llm=app.state.llm,
+            composio=app.state.composio,
+            bus=app.state.bus,
+            http=app.state.http,
+            bamyan=app.state.bamyan,
+        )
+        app.state.scheduler = Scheduler(
+            store=app.state.store,
+            orchestrator=app.state.orchestrator,
+            settings=resolved_settings,
+        )
+        app.state.orchestrator.scheduler = app.state.scheduler
+        await app.state.scheduler.start()
+        logger.info(
+            "Office Rahmatullah ready | provider=%s | composio=%s",
+            app.state.llm.status().get("provider"),
+            "configured" if resolved_settings.composio_api_key else "missing",
+        )
+        try:
+            yield
+        finally:
+            await app.state.scheduler.stop()
+            await app.state.orchestrator.shutdown()
+            await app.state.http.aclose()
+            for resource in (app.state.llm, app.state.composio, app.state.bamyan):
+                closer = getattr(resource, "aclose", None)
+                if closer:
+                    await closer()
+            app.state.store.close()
+
+    app = FastAPI(
+        title="دفتر کار هوشمند رحمت‌الله",
+        description="دفتر هوشمند چندعاملی و زمان‌بندی‌شده با هفت کارمند، Pollinations/OpenRouter، Bamyan Cinema و Composio",
+        version=APP_VERSION,
+        lifespan=lifespan,
+    )
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.mount(
+        "/files",
+        StaticFiles(directory=str(resolved_settings.workspace_dir)),
+        name="files",
+    )
+
+    @app.get("/", include_in_schema=False)
+    async def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/api/health")
+    async def health(request: Request) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "version": APP_VERSION,
+            "now": now_iso(),
+            "tasks": request.app.state.store.count_tasks(),
+        }
+
+    @app.get("/api/employees")
+    async def employees() -> dict[str, Any]:
+        return {
+            "employees": employees_public(),
+            "tools": tools_public(),
+        }
+
+    @app.get("/api/status")
+    async def status(request: Request) -> dict[str, Any]:
+        llm_status = request.app.state.llm.status()
+        composio_result, bamyan_result = await asyncio.gather(
+            request.app.state.composio.status(),
+            request.app.state.bamyan.status(),
+            return_exceptions=True,
+        )
+        if isinstance(composio_result, Exception):
+            logger.warning("Composio status failed: %s", composio_result)
+            composio_status = {
+                "configured": bool(request.app.state.settings.composio_api_key),
+                "reachable": False,
+                "execution_available": None,
+                "connections": {
+                    slug: {
+                        "toolkit": slug,
+                        "label": label,
+                        "connected": False,
+                        "status": "",
+                        "account_id": "",
+                    }
+                    for slug, label in OFFICE_TOOLKITS.items()
+                },
+                "error": str(composio_result)[:300],
+                "hint": "وضعیت Composio در دسترس نیست.",
+            }
+        else:
+            composio_status = composio_result
+        if isinstance(bamyan_result, Exception):
+            logger.warning("Bamyan status failed: %s", bamyan_result)
+            bamyan_status = {
+                "configured": True,
+                "reachable": False,
+                "base_url": request.app.state.settings.bamyan_api_url,
+                "version": "",
+                "projects": 0,
+                "queue": 0,
+                "targets": ["youtube", "gdrive", "telegram"],
+                "error": str(bamyan_result)[:300],
+            }
+        else:
+            bamyan_status = bamyan_result
+        return {
+            "ok": True,
+            "version": APP_VERSION,
+            "now": now_iso(),
+            "llm": llm_status,
+            "composio": composio_status,
+            "bamyan": bamyan_status,
+            "scheduler": request.app.state.scheduler.status(),
+            "employees": len(EMPLOYEES),
+            "tools": len(TOOL_SPECS),
+            "tasks": request.app.state.store.count_tasks(),
+        }
+
+    @app.get("/api/tasks")
+    async def list_tasks(request: Request, limit: int = 20) -> dict[str, Any]:
+        limit = min(max(limit, 1), 100)
+        return {"tasks": request.app.state.store.list_tasks(limit=limit)}
+
+    @app.post("/api/tasks", status_code=202)
+    async def create_task(payload: TaskCreate, request: Request) -> dict[str, Any]:
+        task = request.app.state.orchestrator.start(payload.prompt)
+        return {"task_id": task["id"], "task": task}
+
+    @app.get("/api/tasks/{task_id}")
+    async def get_task(task_id: str, request: Request) -> dict[str, Any]:
+        task = request.app.state.store.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="این کار پیدا نشد.")
+        return {"task": task, "steps": request.app.state.store.list_steps(task_id)}
+
+    @app.post("/api/tasks/{task_id}/cancel")
+    async def cancel_task(task_id: str, request: Request) -> dict[str, Any]:
+        task = request.app.state.store.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="این کار پیدا نشد.")
+        if task["status"] in TERMINAL_STATUSES:
+            return {"cancelled": False, "task": task}
+        cancelled = request.app.state.orchestrator.cancel(task_id)
+        return {"cancelled": cancelled, "task": request.app.state.store.get_task(task_id)}
+
+    @app.get("/api/tasks/{task_id}/events")
+    async def task_events(task_id: str, request: Request) -> StreamingResponse:
+        store_ref = request.app.state.store
+        bus = request.app.state.bus
+        task = store_ref.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="این کار پیدا نشد.")
+
+        async def stream() -> AsyncIterator[str]:
+            queue = await bus.subscribe(task_id)
+            try:
+                current = store_ref.get_task(task_id)
+                steps = store_ref.list_steps(task_id)
+                yield _sse(
+                    {
+                        "type": "snapshot",
+                        "data": {"task": current, "steps": steps},
+                        "ts": now_iso(),
+                    }
+                )
+                if current and current["status"] in TERMINAL_STATUSES:
+                    yield _sse(
+                        {
+                            "type": f"task.{current['status']}",
+                            "data": {"task": current, "steps": steps},
+                            "ts": now_iso(),
+                        }
+                    )
+                    return
+                while True:
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": ping\n\n"
+                        continue
+                    yield _sse(event)
+                    if str(event.get("type", "")).split(".")[-1] in TERMINAL_STATUSES:
+                        break
+            finally:
+                bus.unsubscribe(task_id, queue)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.get("/api/cinema/status")
+    async def cinema_status(request: Request) -> dict[str, Any]:
+        return {"status": await request.app.state.bamyan.status(force=True)}
+
+    @app.get("/api/schedules")
+    async def list_schedules(request: Request) -> dict[str, Any]:
+        scheduler = request.app.state.scheduler
+        schedules = scheduler.store.list_schedules()
+        return {
+            "scheduler": scheduler.status(),
+            "schedules": [scheduler.public_schedule(item) for item in schedules],
+        }
+
+    @app.post("/api/schedules", status_code=201)
+    async def create_schedule(payload: ScheduleCreate, request: Request) -> dict[str, Any]:
+        scheduler = request.app.state.scheduler
+        try:
+            schedule = scheduler.create_schedule(
+                name=payload.name,
+                prompt=payload.prompt,
+                time_of_day=payload.time,
+                days=payload.days,
+                enabled=payload.enabled,
+            )
+        except ScheduleError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"schedule": scheduler.public_schedule(schedule), "scheduler": scheduler.status()}
+
+    @app.patch("/api/schedules/{schedule_id}")
+    async def update_schedule(
+        schedule_id: str, payload: ScheduleUpdate, request: Request
+    ) -> dict[str, Any]:
+        scheduler = request.app.state.scheduler
+        try:
+            schedule = scheduler.update_schedule(
+                schedule_id,
+                name=payload.name,
+                prompt=payload.prompt,
+                time_of_day=payload.time,
+                days=payload.days,
+                enabled=payload.enabled,
+            )
+        except ScheduleError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"schedule": scheduler.public_schedule(schedule), "scheduler": scheduler.status()}
+
+    @app.delete("/api/schedules/{schedule_id}")
+    async def delete_schedule(schedule_id: str, request: Request) -> dict[str, Any]:
+        deleted = request.app.state.scheduler.delete_schedule(schedule_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="این زمان‌بندی پیدا نشد.")
+        return {"deleted": True, "scheduler": request.app.state.scheduler.status()}
+
+    @app.post("/api/schedules/{schedule_id}/run", status_code=202)
+    async def run_schedule(schedule_id: str, request: Request) -> dict[str, Any]:
+        scheduler = request.app.state.scheduler
+        try:
+            task = scheduler.run_now(schedule_id)
+        except ScheduleError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"task": task, "schedule": scheduler.public_schedule(scheduler.store.get_schedule(schedule_id) or {})}
+
+    @app.post("/api/connect/{toolkit}")
+    async def connect_toolkit(toolkit: str, request: Request) -> JSONResponse:
+        if toolkit not in OFFICE_TOOLKITS:
+            raise HTTPException(status_code=404, detail="این سرویس در دفتر تعریف نشده است.")
+        try:
+            payload = await request.app.state.composio.link(toolkit)
+        except ComposioError as exc:
+            return JSONResponse(
+                status_code=403 if exc.code == "permission" else 400,
+                content={
+                    "message": exc.message,
+                    "hint": exc.hint,
+                    "code": exc.code,
+                },
+            )
+        redirect_url = (
+            payload.get("redirect_url")
+            or payload.get("redirectUrl")
+            or payload.get("link")
+            or payload.get("url")
+            or ""
+        )
+        return JSONResponse(
+            {
+                "toolkit": toolkit,
+                "redirect_url": redirect_url,
+                "payload": payload,
+            }
+        )
+
+    return app
+
+
+def _sse(payload: dict[str, Any]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+
+
+app = create_app()
