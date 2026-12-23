@@ -112,3 +112,118 @@ async def test_auth_error_is_mapped(settings):
 
 async def _no_sleep(_seconds: float) -> None:
     return None
+
+
+@pytest.mark.asyncio
+async def test_power_on_resumes_stopped_device_and_waits_until_ready(settings, monkeypatch):
+    monkeypatch.setattr("app.mobilerun.asyncio.sleep", _no_sleep)
+    calls: list[tuple[str, str]] = []
+    state = {"value": "stopped"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/resume"):
+            state["value"] = "ready"
+            return httpx.Response(204)
+        return httpx.Response(200, json={"id": "dev_1", "name": "Pixel", "state": state["value"]})
+
+    client = _client(settings, handler)
+    result = await client.power_on("dev_1", timeout=5)
+
+    assert result["action"] == "started"
+    assert result["state"] == "ready"
+    assert calls[0] == ("GET", "/v1/devices/dev_1")
+    assert calls[1] == ("POST", "/v1/devices/dev_1/resume")
+    assert calls[-1] == ("GET", "/v1/devices/dev_1")
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_power_on_is_idempotent_when_device_is_ready(settings):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"id": "dev_1", "name": "Pixel", "state": "ready"})
+
+    client = _client(settings, handler)
+    result = await client.power_on("dev_1")
+
+    assert result["action"] == "already_on"
+    assert calls == ["/v1/devices/dev_1"]
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_power_off_stops_ready_device_and_waits(settings, monkeypatch):
+    monkeypatch.setattr("app.mobilerun.asyncio.sleep", _no_sleep)
+    calls: list[tuple[str, str]] = []
+    state = {"value": "ready"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/stop"):
+            state["value"] = "stopped"
+            return httpx.Response(204)
+        return httpx.Response(200, json={"id": "dev_1", "name": "Pixel", "state": state["value"]})
+
+    client = _client(settings, handler)
+    result = await client.power_off("dev_1", timeout=5)
+
+    assert result["action"] == "stopped"
+    assert result["state"] == "stopped"
+    assert calls[1] == ("POST", "/v1/devices/dev_1/stop")
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_power_off_is_idempotent_when_device_is_stopped(settings):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"id": "dev_1", "state": "stopped"})
+
+    client = _client(settings, handler)
+    result = await client.power_off("dev_1")
+
+    assert result["action"] == "already_off"
+    assert calls == ["/v1/devices/dev_1"]
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_power_on_rejects_terminated_device(settings):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "dev_1", "state": "terminated"})
+
+    client = _client(settings, handler)
+    with pytest.raises(MobileRunError) as excinfo:
+        await client.power_on("dev_1")
+    assert excinfo.value.code == "power_blocked"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_failed_boot_is_powered_off_again(settings, monkeypatch):
+    monkeypatch.setattr("app.mobilerun.asyncio.sleep", _no_sleep)
+    calls: list[tuple[str, str]] = []
+    state = {"value": "stopped"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/resume"):
+            state["value"] = "rebooting"
+            return httpx.Response(204)
+        if request.url.path.endswith("/stop"):
+            state["value"] = "stopped"
+            return httpx.Response(204)
+        return httpx.Response(200, json={"id": "dev_1", "state": state["value"]})
+
+    client = _client(settings, handler)
+    with pytest.raises(MobileRunError) as excinfo:
+        await client.power_on("dev_1", timeout=0)
+
+    assert excinfo.value.code == "power_timeout"
+    assert ("POST", "/v1/devices/dev_1/stop") in calls
+    await client.aclose()

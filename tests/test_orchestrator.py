@@ -13,10 +13,10 @@ from app.images import ImageStudio
 from app.orchestrator import EventBus, Orchestrator
 from app.store import Store
 from tests.conftest import bing_html
-from tests.fakes import FakeComposio, ScriptedLLM
+from tests.fakes import FakeComposio, FakeMobile, ScriptedLLM
 
 
-def _orchestrator(settings, tmp_path, llm, handler=None, composio=None) -> Orchestrator:
+def _orchestrator(settings, tmp_path, llm, handler=None, composio=None, mobile=None) -> Orchestrator:
     def fallback(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, text="not found")
 
@@ -29,6 +29,7 @@ def _orchestrator(settings, tmp_path, llm, handler=None, composio=None) -> Orche
         composio=composio or FakeComposio(),
         bus=EventBus(),
         http=http,
+        mobile=mobile,
     )
 
 
@@ -287,3 +288,122 @@ async def test_final_answer_gets_canonical_file_links(settings, tmp_path):
     assert f"({real_url})" in task["final_answer"]
     assert "### فایل‌های تولیدشده" in task["final_answer"]
     assert f"/files/{task_id}/" in real_url
+
+
+@pytest.mark.asyncio
+async def test_mobile_action_powers_phone_on_then_off(settings, tmp_path):
+    plan = _plan(
+        [
+            {
+                "agent": "social",
+                "title": "پست فیسبوک",
+                "instruction": "در فیسبوک پست بگذار",
+                "tool": "mobile_facebook",
+                "tool_input": {"task": "یک پست کوتاه منتشر کن"},
+            }
+        ]
+    )
+    llm = ScriptedLLM([plan, "پست روی گوشی انجام شد.", "نتیجهٔ نهایی."])
+    mobile = FakeMobile()
+    orch = _orchestrator(settings, tmp_path, llm, mobile=mobile)
+
+    task_id, events = await _run(orch, "در فیسبوک پست بگذار")
+
+    task = orch.store.get_task(task_id)
+    assert task["status"] == "completed"
+    assert mobile.calls == [
+        ("power_on", ""),
+        ("run_task", "dev_test"),
+        ("power_off", "dev_test"),
+    ]
+    power_events = [event for event in events if event["type"] == "mobile.power"]
+    assert [event["data"]["action"] for event in power_events] == ["on", "off"]
+
+
+@pytest.mark.asyncio
+async def test_mobile_action_powers_phone_off_after_failure(settings, tmp_path):
+    plan = _plan(
+        [
+            {
+                "agent": "social",
+                "title": "کار یوتیوب",
+                "instruction": "در یوتیوب جستجو کن",
+                "tool": "mobile_youtube",
+                "tool_input": {"task": "یک ویدیو را جستجو کن"},
+            }
+        ]
+    )
+    llm = ScriptedLLM([plan, "گزارش خطا", "نتیجهٔ نهایی."])
+    mobile = FakeMobile(run_error=RuntimeError("گوشی قطع شد"))
+    orch = _orchestrator(settings, tmp_path, llm, mobile=mobile)
+
+    task_id, _events = await _run(orch, "در یوتیوب جستجو کن")
+
+    task = orch.store.get_task(task_id)
+    steps = orch.store.list_steps(task_id)
+    assert task["status"] == "completed"
+    assert steps[0]["tool_ok"] is False
+    assert mobile.calls[0] == ("power_on", "")
+    assert mobile.calls[-1] == ("power_off", "dev_test")
+    assert mobile.powered is False
+
+
+@pytest.mark.asyncio
+async def test_multiple_mobile_steps_share_one_power_cycle(settings, tmp_path):
+    plan = _plan(
+        [
+            {
+                "agent": "social",
+                "title": "مرورگر",
+                "instruction": "یک سایت را باز کن",
+                "tool": "mobile_browser",
+                "tool_input": {"task": "سایت را باز کن"},
+            },
+            {
+                "agent": "social",
+                "title": "یوتیوب",
+                "instruction": "ویدیو را ببین",
+                "tool": "mobile_youtube",
+                "tool_input": {"task": "ویدیو را باز کن"},
+            },
+        ]
+    )
+    llm = ScriptedLLM([plan, "گزارش اول", "گزارش دوم", "نتیجهٔ نهایی"])
+    mobile = FakeMobile()
+    orch = _orchestrator(settings, tmp_path, llm, mobile=mobile)
+
+    await _run(orch, "یک سایت را باز کن و در یوتیوب ویدیو ببین")
+
+    assert mobile.calls == [
+        ("power_on", ""),
+        ("run_task", "dev_test"),
+        ("run_task", "dev_test"),
+        ("power_off", "dev_test"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_mobile_power_failure_prevents_tool_and_credit_use(settings, tmp_path):
+    plan = _plan(
+        [
+            {
+                "agent": "researcher",
+                "title": "مرورگر",
+                "instruction": "سایت را باز کن",
+                "tool": "mobile_browser",
+                "tool_input": {"task": "سایت را باز کن"},
+            }
+        ]
+    )
+    llm = ScriptedLLM([plan, "گوشی آماده نشد.", "نتیجهٔ نهایی."])
+    mobile = FakeMobile(power_error=RuntimeError("گوشی آفلاین است"))
+    orch = _orchestrator(settings, tmp_path, llm, mobile=mobile)
+
+    task_id, _events = await _run(orch, "سایت را باز کن")
+
+    task = orch.store.get_task(task_id)
+    steps = orch.store.list_steps(task_id)
+    assert task["status"] == "completed"
+    assert steps[0]["tool_ok"] is False
+    assert "آماده نشد" in steps[0]["tool_summary"]
+    assert mobile.calls == [("power_on", "")]

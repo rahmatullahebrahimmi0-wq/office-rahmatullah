@@ -25,6 +25,16 @@ TERMINAL_STATUSES = {
     "timed_out",
 }
 READY_STATUSES = {"ready", "online", "idle", "available", "running"}
+OFF_STATES = {"stopped", "parked", "off", "powered_off", "poweroff"}
+POWER_WAIT_STATES = {
+    "creating",
+    "assigned",
+    "rebooting",
+    "migrating",
+    "resetting",
+    "maintenance",
+}
+POWER_BLOCKED_STATES = {"terminated", "unknown"}
 
 
 class MobileRunError(RuntimeError):
@@ -238,6 +248,197 @@ class MobileRunClient:
             }
         return {"id": task_id, "status": "", "succeeded": None, "output": payload, "message": ""}
 
+    # ------------------------------ power ------------------------------
+
+    async def device_info(self, device_id: str) -> dict[str, Any]:
+        payload = await self._request("GET", f"/devices/{device_id}")
+        if isinstance(payload, dict):
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+            return data
+        raise MobileRunError(
+            "MobileRun اطلاعات گوشی را برنگرداند.",
+            code="invalid_device_response",
+            hint="شناسهٔ گوشی را در پنل MobileRun بررسی کنید.",
+        )
+
+    async def device_state(self, device_id: str) -> str:
+        return _state_of(await self.device_info(device_id))
+
+    async def power_on(
+        self,
+        device_id: str = "",
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        resolved_device = await self.resolve_device_id(device_id)
+        limit = self.settings.mobilerun_power_timeout if timeout is None else timeout
+        started = time.monotonic()
+        data = await self.device_info(resolved_device)
+        state = _state_of(data)
+
+        if state in READY_STATUSES:
+            return self._power_result(
+                resolved_device, data, "already_on", started,
+                "گوشی ابری از قبل روشن و آماده بود.",
+            )
+        if state in POWER_BLOCKED_STATES:
+            raise MobileRunError(
+                "گوشی ابری در وضعیت «{}» است و با Start/Boot دوباره روشن نمی‌شود.".format(
+                    state or "نامشخص"
+                ),
+                code="power_blocked",
+                hint="در پنل MobileRun یک گوشی جدید بسازید یا گوشی دیگری انتخاب کنید.",
+            )
+
+        action = "started"
+        started_by_us = False
+        if state == "stopping":
+            await self._wait_for_state(
+                resolved_device,
+                OFF_STATES | {"terminated"},
+                limit,
+                "توقف گوشی پیش از روشن کردن دوباره",
+            )
+            state = await self.device_state(resolved_device)
+            if state in POWER_BLOCKED_STATES:
+                raise MobileRunError(
+                    f"گوشی در وضعیت {state} متوقف شد و روشن کردن دوباره ممکن نشد.",
+                    code="power_blocked",
+                    hint="در پنل MobileRun یک گوشی جدید بسازید یا گوشی دیگری انتخاب کنید.",
+                )
+
+        if state in OFF_STATES:
+            try:
+                await self._request("POST", f"/devices/{resolved_device}/resume")
+                started_by_us = True
+            except MobileRunError as exc:
+                if exc.status != 409:
+                    raise
+                # A concurrent resume can answer 409; the wait below is the source of truth.
+        elif state not in POWER_WAIT_STATES and state not in READY_STATUSES:
+            raise MobileRunError(
+                f"وضعیت گوشی برای روشن شدن مشخص نیست: {state or 'نامشخص'}",
+                code="unknown_power_state",
+                hint="وضعیت گوشی را در پنل MobileRun بررسی کنید.",
+            )
+
+        try:
+            data = await self._wait_for_state(
+                resolved_device,
+                READY_STATUSES,
+                limit,
+                "آماده شدن کامل گوشی ابری",
+            )
+        except MobileRunError:
+            if started_by_us:
+                try:
+                    await self.power_off(resolved_device, timeout=max(5.0, min(limit, 30.0)))
+                except MobileRunError as cleanup_exc:
+                    logger.warning(
+                        "Could not power off %s after a failed boot: %s",
+                        resolved_device,
+                        cleanup_exc,
+                    )
+            raise
+        self._status_cache = None
+        return self._power_result(
+            resolved_device, data, action, started,
+            "گوشی ابری روشن و آماده شد.",
+        )
+
+    async def power_off(
+        self,
+        device_id: str = "",
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        resolved_device = await self.resolve_device_id(device_id)
+        limit = self.settings.mobilerun_power_timeout if timeout is None else timeout
+        started = time.monotonic()
+        data = await self.device_info(resolved_device)
+        state = _state_of(data)
+
+        if state in OFF_STATES or state == "terminated":
+            return self._power_result(
+                resolved_device, data, "already_off", started,
+                "گوشی ابری از قبل خاموش بود.",
+            )
+        if state == "stopping":
+            data = await self._wait_for_state(
+                resolved_device,
+                OFF_STATES | {"terminated"},
+                limit,
+                "خاموش شدن گوشی ابری",
+            )
+            return self._power_result(
+                resolved_device, data, "stopped", started,
+                "گوشی ابری خاموش شد.",
+            )
+
+        try:
+            await self._request("POST", f"/devices/{resolved_device}/stop")
+        except MobileRunError as exc:
+            if exc.status != 409:
+                raise
+            # A concurrent stop can answer 409; wait for the final state below.
+        data = await self._wait_for_state(
+            resolved_device,
+            OFF_STATES | {"terminated"},
+            limit,
+            "خاموش شدن گوشی ابری",
+        )
+        self._status_cache = None
+        return self._power_result(
+            resolved_device, data, "stopped", started,
+            "گوشی ابری خاموش شد.",
+        )
+
+    async def _wait_for_state(
+        self,
+        device_id: str,
+        accepted: set[str],
+        timeout: float,
+        label: str,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + max(0.0, timeout)
+        last_state = ""
+        while True:
+            data = await self.device_info(device_id)
+            last_state = _state_of(data)
+            if last_state in accepted:
+                return data
+            if last_state in POWER_BLOCKED_STATES and "terminated" not in accepted:
+                raise MobileRunError(
+                    f"گوشی در وضعیت {last_state} متوقف شد و {label} ممکن نشد.",
+                    code="power_blocked",
+                    hint="در پنل MobileRun وضعیت گوشی را بررسی کنید.",
+                )
+            if time.monotonic() >= deadline:
+                raise MobileRunError(
+                    f"مهلت {int(timeout)} ثانیه‌ای برای {label} تمام شد (آخرین وضعیت: {last_state or 'نامشخص'}).",
+                    code="power_timeout",
+                    hint="MOBILERUN_POWER_TIMEOUT را افزایش دهید یا وضعیت گوشی را در پنل بررسی کنید.",
+                )
+            await asyncio.sleep(max(0.5, self.settings.mobilerun_power_poll))
+
+    def _power_result(
+        self,
+        device_id: str,
+        data: dict[str, Any],
+        action: str,
+        started: float,
+        message: str,
+    ) -> dict[str, Any]:
+        return {
+            "device_id": device_id,
+            "name": str(data.get("name") or device_id),
+            "state": _state_of(data),
+            "action": action,
+            "message": message,
+            "billing_strategy": str(data.get("billingStrategy") or ""),
+            "waited": round(max(0.0, time.monotonic() - started), 1),
+        }
+
     # ------------------------------ status ------------------------------
 
     async def status(self, force: bool = False) -> dict[str, Any]:
@@ -249,6 +450,8 @@ class MobileRunClient:
                 "device_count": 0,
                 "default_device_id": self.settings.mobilerun_device_id,
                 "model": self.settings.mobilerun_model,
+                "auto_power": self.settings.mobilerun_auto_power,
+                "power_timeout": self.settings.mobilerun_power_timeout,
                 "error": "",
                 "hint": "کلید MOBILERUN_API_KEY را در Secrets تنظیم کنید.",
                 "console_url": CONSOLE_URL,
@@ -266,6 +469,8 @@ class MobileRunClient:
             "device_count": 0,
             "default_device_id": self.settings.mobilerun_device_id,
             "model": self.settings.mobilerun_model,
+            "auto_power": self.settings.mobilerun_auto_power,
+            "power_timeout": self.settings.mobilerun_power_timeout,
             "error": "",
             "hint": "",
             "console_url": CONSOLE_URL,
@@ -290,6 +495,10 @@ class MobileRunClient:
 
         self._status_cache = (time.monotonic(), status)
         return status
+
+
+def _state_of(data: dict[str, Any]) -> str:
+    return str(data.get("state") or data.get("status") or "").strip().lower()
 
 
 def _task_id(payload: Any) -> str:

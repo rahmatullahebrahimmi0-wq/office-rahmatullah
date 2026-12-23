@@ -7,7 +7,7 @@ from app.composio_client import ComposioError
 from app.images import ImageStudio
 from app.tools import ToolContext, catalog_for, parse_bing_results, run_tool
 from tests.conftest import bing_html
-from tests.fakes import FakeComposio
+from tests.fakes import FakeComposio, FakeMobile
 
 
 def _ctx(settings, handler=None) -> ToolContext:
@@ -172,3 +172,20 @@ def test_catalog_is_scoped_to_employee():
     assert {"gmail_send", "gmail_inbox", "web_search"} <= researcher_tools
     assert {"telegram_send", "facebook_post", "schedule_job"} <= social_tools
     assert "generate_image" not in social_tools
+    assert {"mobile_power_on", "mobile_power_off"} <= social_tools
+    assert {"mobile_power_on", "mobile_power_off"} <= researcher_tools
+
+
+@pytest.mark.asyncio
+async def test_mobile_power_tools_call_the_client(settings):
+    mobile = FakeMobile()
+    ctx = _ctx(settings)
+    ctx.mobile = mobile
+
+    on = await run_tool("mobile_power_on", {}, ctx)
+    off = await run_tool("mobile_power_off", {"device_id": "dev_test"}, ctx)
+
+    assert on.ok and off.ok
+    assert mobile.calls == [("power_on", ""), ("power_off", "dev_test")]
+    assert "روشن" in on.summary
+    assert "خاموش" in off.summary

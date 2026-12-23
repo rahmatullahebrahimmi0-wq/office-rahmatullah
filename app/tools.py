@@ -289,6 +289,26 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             kind="mobile",
         ),
         ToolSpec(
+            id="mobile_power_on",
+            label="روشن کردن گوشی ابری",
+            description="بررسی وضعیت گوشی MobileRun و در صورت خاموش یا متوقف بودن، روشن کردن آن و انتظار تا آماده شدن کامل.",
+            fields={
+                "device_id": "شناسهٔ گوشی (اختیاری؛ پیش‌فرض از تنظیمات)",
+            },
+            agents=("engineer", "social", "researcher", "cinema"),
+            kind="mobile",
+        ),
+        ToolSpec(
+            id="mobile_power_off",
+            label="خاموش کردن گوشی ابری",
+            description="خاموش کردن فوری گوشی ابری MobileRun برای جلوگیری از مصرف اعتبار دقیقه‌ای.",
+            fields={
+                "device_id": "شناسهٔ گوشی (اختیاری؛ پیش‌فرض از تنظیمات)",
+            },
+            agents=("engineer", "social", "researcher", "cinema"),
+            kind="mobile",
+        ),
+        ToolSpec(
             id="cinema_status",
             label="وضعیت استودیوی بامیان",
             description="بررسی در دسترس بودن استودیوی بامیان سینما و شمار پروژه‌ها و صف تولید.",
@@ -1795,6 +1815,74 @@ async def _mobile_youtube(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome
     )
 
 
+async def _mobile_power_on(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+    device_id = str(args.get("device_id") or "").strip()
+    try:
+        mobile = _require_mobile(ctx)
+        result = await mobile.power_on(device_id)
+    except MobileRunError as exc:
+        return ToolOutcome(
+            False,
+            exc.message,
+            detail=exc.hint,
+            meta={"code": exc.code, "hint": exc.hint},
+        )
+    detail = "\n".join(
+        [
+            f"گوشی: {result.get('name') or result.get('device_id')}",
+            f"شناسه: {result.get('device_id')}",
+            f"وضعیت: {result.get('state') or 'ready'}",
+            f"عملیات: {result.get('action') or 'started'}",
+            f"انتظار: {result.get('waited', 0)} ثانیه",
+        ]
+    )
+    return ToolOutcome(
+        True,
+        str(result.get("message") or "گوشی ابری روشن و آماده شد."),
+        detail=detail,
+        payload=result,
+        meta={
+            "device_id": result.get("device_id"),
+            "state": result.get("state"),
+            "action": result.get("action"),
+        },
+    )
+
+
+async def _mobile_power_off(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+    device_id = str(args.get("device_id") or "").strip()
+    try:
+        mobile = _require_mobile(ctx)
+        result = await mobile.power_off(device_id)
+    except MobileRunError as exc:
+        return ToolOutcome(
+            False,
+            exc.message,
+            detail=exc.hint,
+            meta={"code": exc.code, "hint": exc.hint},
+        )
+    detail = "\n".join(
+        [
+            f"گوشی: {result.get('name') or result.get('device_id')}",
+            f"شناسه: {result.get('device_id')}",
+            f"وضعیت: {result.get('state') or 'stopped'}",
+            f"عملیات: {result.get('action') or 'stopped'}",
+            f"انتظار: {result.get('waited', 0)} ثانیه",
+        ]
+    )
+    return ToolOutcome(
+        True,
+        str(result.get("message") or "گوشی ابری خاموش شد."),
+        detail=detail,
+        payload=result,
+        meta={
+            "device_id": result.get("device_id"),
+            "state": result.get("state"),
+            "action": result.get("action"),
+        },
+    )
+
+
 async def _mobile_devices(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
     try:
         mobile = _require_mobile(ctx)
@@ -1964,6 +2052,8 @@ _HANDLERS: dict[str, Callable[[dict[str, Any], ToolContext], Awaitable[ToolOutco
     "mobile_facebook": _mobile_facebook,
     "mobile_youtube": _mobile_youtube,
     "mobile_devices": _mobile_devices,
+    "mobile_power_on": _mobile_power_on,
+    "mobile_power_off": _mobile_power_off,
     "cinema_status": _cinema_status,
     "cinema_create_series": _cinema_create_series,
     "cinema_project_status": _cinema_project_status,

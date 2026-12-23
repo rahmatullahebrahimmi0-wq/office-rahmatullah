@@ -130,3 +130,56 @@ class FakeBamyan:
     async def aclose(self) -> None:
         return None
 
+
+class FakeMobile:
+    def __init__(self, *, run_error: Exception | None = None, power_error: Exception | None = None):
+        self.run_error = run_error
+        self.power_error = power_error
+        self.calls: list[tuple[str, str]] = []
+        self.powered = False
+
+    async def power_on(self, device_id: str = "") -> dict[str, Any]:
+        self.calls.append(("power_on", device_id))
+        if self.power_error:
+            raise self.power_error
+        self.powered = True
+        return {
+            "device_id": device_id or "dev_test",
+            "name": "Pixel Test",
+            "state": "ready",
+            "action": "started",
+            "message": "گوشی آزمایشی روشن شد.",
+            "waited": 0.0,
+        }
+
+    async def power_off(self, device_id: str = "") -> dict[str, Any]:
+        self.calls.append(("power_off", device_id))
+        self.powered = False
+        return {
+            "device_id": device_id,
+            "name": "Pixel Test",
+            "state": "stopped",
+            "action": "stopped",
+            "message": "گوشی آزمایشی خاموش شد.",
+            "waited": 0.0,
+        }
+
+    async def run_task(self, task: str, *, device_id: str = "", **_kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("run_task", device_id))
+        if self.run_error:
+            raise self.run_error
+        return {
+            "id": "task_test",
+            "device_id": device_id,
+            "status": "completed",
+            "succeeded": True,
+            "output": "کار آزمایشی انجام شد.",
+            "message": "done",
+            "waited": 0.0,
+        }
+
+    async def list_devices(self) -> list[dict[str, Any]]:
+        return [{"id": "dev_test", "name": "Pixel Test", "platform": "android", "status": "ready"}]
+
+    async def aclose(self) -> None:
+        return None

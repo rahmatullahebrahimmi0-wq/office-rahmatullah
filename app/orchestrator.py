@@ -20,12 +20,13 @@ from .employees import EMPLOYEES, MANAGER, Employee, get_employee
 from .healing import SelfHealingManager
 from .llm import LLMClient, LLMError
 from .store import Store
-from .tools import TOOL_SPECS, ToolContext, catalog_for, run_tool
+from .tools import TOOL_SPECS, ToolContext, ToolOutcome, catalog_for, run_tool
 from .utils import extract_json_object, has_persian, now_iso, truncate
 
 logger = logging.getLogger(__name__)
 
 FILE_LINK_RE = re.compile(r"\((/files/[^)\s]+)\)")
+MOBILE_ACTION_TOOLS = frozenset({"mobile_browser", "mobile_facebook", "mobile_youtube"})
 
 
 @dataclass
@@ -151,6 +152,7 @@ class Orchestrator:
         started = time.perf_counter()
         self.store.update_task(task_id, status="running", started_at=now_iso())
         self._publish_task(task_id, "task.updated")
+        mobile_devices: set[str] = set()
 
         try:
             plan = await self._make_plan(task)
@@ -163,9 +165,12 @@ class Orchestrator:
 
             reports: list[dict[str, str]] = []
             for index, step in enumerate(plan.steps):
-                await self._run_step(task, plan, step, index, reports)
+                await self._run_step(
+                    task, plan, step, index, reports, mobile_devices
+                )
                 await asyncio.sleep(0)
 
+            await self._release_mobile_devices(task_id, mobile_devices)
             final_answer = await self._synthesize(task, plan, reports)
             duration_ms = int((time.perf_counter() - started) * 1000)
             self.store.update_task(
@@ -218,6 +223,8 @@ class Orchestrator:
                     agent_id="engineer",
                 )
             self._publish_task(task_id, "task.failed")
+        finally:
+            await self._release_mobile_devices(task_id, mobile_devices)
 
     def _publish_task(self, task_id: str, event_type: str) -> None:
         task = self.store.get_task(task_id)
@@ -356,7 +363,10 @@ class Orchestrator:
         step: PlanStep,
         index: int,
         reports: list[dict[str, str]],
+        mobile_devices: set[str] | None = None,
     ) -> None:
+        if mobile_devices is None:
+            mobile_devices = set()
         employee = get_employee(step.agent_id)
         tool = step.tool if step.tool in employee.tools else ""
         tool_input = self._fill_placeholders(step.tool_input, reports, task["prompt"])
@@ -387,7 +397,30 @@ class Orchestrator:
                 images=self.images,
                 mobile=self.mobile,
             )
-            tool_outcome = await run_tool(tool, tool_input, ctx)
+            tool_outcome = None
+            if tool in MOBILE_ACTION_TOOLS and self.settings.mobilerun_auto_power:
+                requested_device = str(tool_input.get("device_id") or "").strip()
+                powered_device = requested_device if requested_device in mobile_devices else ""
+                if not powered_device and not requested_device and len(mobile_devices) == 1:
+                    powered_device = next(iter(mobile_devices))
+                if not powered_device:
+                    try:
+                        powered_device = await self._ensure_mobile_power(
+                            task["id"], requested_device
+                        )
+                    except Exception as exc:  # noqa: BLE001 - report and keep the task alive
+                        tool_outcome = ToolOutcome(
+                            False,
+                            f"گوشی ابری آماده نشد: {str(exc)[:300]}",
+                            detail="کار گوشی اجرا نشد تا از مصرف بی‌دلیل اعتبار جلوگیری شود.",
+                            meta={"code": "mobile_power_failed"},
+                        )
+                    else:
+                        mobile_devices.add(powered_device)
+                if powered_device:
+                    tool_input = {**tool_input, "device_id": powered_device}
+            if tool_outcome is None:
+                tool_outcome = await run_tool(tool, tool_input, ctx)
             tool_detail = truncate(tool_outcome.detail or "", 8000)
             self.store.update_step(
                 record["id"],
@@ -484,6 +517,60 @@ class Orchestrator:
         reports.append(
             {"agent": employee.name, "title": step.title, "report": report}
         )
+
+    async def _ensure_mobile_power(self, task_id: str, device_id: str) -> str:
+        if self.mobile is None:
+            raise RuntimeError("کلاینت MobileRun تنظیم نشده است.")
+        result = await self.mobile.power_on(device_id)
+        data = result if isinstance(result, dict) else {}
+        actual = str(data.get("device_id") or device_id or "").strip()
+        if not actual:
+            raise RuntimeError("شناسهٔ گوشی پس از روشن شدن مشخص نشد.")
+        self.bus.publish(
+            task_id,
+            "mobile.power",
+            {
+                "action": "on",
+                "device_id": actual,
+                "state": data.get("state", ""),
+                "message": data.get("message", ""),
+                "ok": True,
+            },
+        )
+        return actual
+
+    async def _release_mobile_devices(self, task_id: str, devices: set[str]) -> None:
+        if not devices:
+            return
+        for device_id in list(devices):
+            try:
+                result = await self.mobile.power_off(device_id) if self.mobile else None
+                data = result if isinstance(result, dict) else {}
+                self.bus.publish(
+                    task_id,
+                    "mobile.power",
+                    {
+                        "action": "off",
+                        "device_id": device_id,
+                        "state": data.get("state", ""),
+                        "message": data.get("message", ""),
+                        "ok": True,
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001 - cleanup must not hide the task result
+                logger.warning("Mobile power off failed for %s: %s", device_id, exc)
+                self.bus.publish(
+                    task_id,
+                    "mobile.power",
+                    {
+                        "action": "off",
+                        "device_id": device_id,
+                        "message": str(exc)[:300],
+                        "ok": False,
+                    },
+                )
+            finally:
+                devices.discard(device_id)
 
     async def _agent_report(
         self,

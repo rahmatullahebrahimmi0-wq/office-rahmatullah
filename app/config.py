@@ -70,6 +70,9 @@ class Settings:
     mobilerun_model: str = "mobilerun/mobile-agent-fast"
     mobilerun_max_steps: int = 40
     mobilerun_wait_seconds: float = 90.0
+    mobilerun_power_timeout: float = 180.0
+    mobilerun_power_poll: float = 3.0
+    mobilerun_auto_power: bool = True
     composio_api_key: str = ""
     composio_base_url: str = "https://backend.composio.dev/api/v3"
     composio_user_id: str = ""
@@ -139,6 +142,9 @@ class Settings:
             mobilerun_model=_env("MOBILERUN_MODEL", "mobilerun/mobile-agent-fast"),
             mobilerun_max_steps=_env_int("MOBILERUN_MAX_STEPS", 40),
             mobilerun_wait_seconds=_env_float("MOBILERUN_WAIT_SECONDS", 90.0),
+            mobilerun_power_timeout=_env_float("MOBILERUN_POWER_TIMEOUT", 180.0),
+            mobilerun_power_poll=_env_float("MOBILERUN_POWER_POLL", 3.0),
+            mobilerun_auto_power=_env_bool("MOBILERUN_AUTO_POWER", True),
             composio_api_key=_env("COMPOSIO_API_KEY"),
             composio_base_url=_env(
                 "COMPOSIO_BASE_URL", "https://backend.composio.dev/api/v3"

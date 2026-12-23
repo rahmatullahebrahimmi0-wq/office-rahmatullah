@@ -65,6 +65,8 @@ EMPLOYEES: tuple[Employee, ...] = (
             "github_list_repos",
             "mobile_browser",
             "mobile_devices",
+            "mobile_power_on",
+            "mobile_power_off",
         ),
         skills=("Python و FastAPI", "طراحی پروژه", "بررسی وابستگی و API", "انتشار در GitHub"),
         prompt=(
@@ -89,6 +91,8 @@ EMPLOYEES: tuple[Employee, ...] = (
             "cinema_project_status",
             "cinema_publish",
             "mobile_youtube",
+            "mobile_power_on",
+            "mobile_power_off",
         ),
         skills=("داستان‌سرایی سریالی", "تولید ویدیو", "مدیریت صف استودیو", "انتشار ویدیو"),
         prompt=(
@@ -114,6 +118,8 @@ EMPLOYEES: tuple[Employee, ...] = (
             "mobile_youtube",
             "mobile_browser",
             "mobile_devices",
+            "mobile_power_on",
+            "mobile_power_off",
             "cinema_publish",
             "gmail_send",
             "gmail_inbox",
@@ -139,7 +145,13 @@ EMPLOYEES: tuple[Employee, ...] = (
         tagline="وب را جست‌وجو می‌کند، ترجمهٔ دقیق می‌دهد و ایمیل‌های جیمیل را مدیریت می‌کند.",
         emoji="🔎",
         accent="#5eead4",
-        tools=("web_search", "web_fetch", "mobile_browser"),
+        tools=(
+            "web_search",
+            "web_fetch",
+            "mobile_browser",
+            "mobile_power_on",
+            "mobile_power_off",
+        ),
         skills=("جست‌وجوی زنده", "راستی‌آزمایی منابع", "تحلیل و خلاصه‌سازی"),
         prompt=(
             "تو جستجوگر وب و پژوهشگر دفتر هستی. با ابزار جست‌وجو اطلاعات تازه را پیدا می‌کنی، "
