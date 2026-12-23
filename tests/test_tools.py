@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from app.composio_client import ComposioError
+from app.images import ImageStudio
 from app.tools import ToolContext, catalog_for, parse_bing_results, run_tool
 from tests.conftest import bing_html
 from tests.fakes import FakeComposio
@@ -19,6 +20,7 @@ def _ctx(settings, handler=None) -> ToolContext:
         task_id="task-test",
         composio=FakeComposio(),
         http=http,
+        images=ImageStudio(settings, client=http),
     )
 
 

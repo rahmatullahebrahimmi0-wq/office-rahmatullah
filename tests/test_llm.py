@@ -137,3 +137,153 @@ def test_status_reports_active_provider(settings):
     assert status["provider"] == "pollinations"
     assert status["model"] == "openai-fast"
     assert status["openrouter_configured"] is False
+
+
+@pytest.mark.asyncio
+async def test_groq_is_preferred_when_key_exists(settings):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=_completion("پاسخ سریع Groq"))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = LLMClient(replace(settings, groq_api_key="gsk-test"), client=client, retry_delay=0)
+
+    reply = await llm.complete([{"role": "user", "content": "سلام"}])
+
+    assert reply.provider == "groq"
+    assert reply.text == "پاسخ سریع Groq"
+    assert requests[0].url.host == "api.groq.com"
+    assert requests[0].url.path == "/openai/v1/chat/completions"
+    assert requests[0].headers["authorization"] == "Bearer gsk-test"
+    payload = json.loads(requests[0].content)
+    assert payload["model"] == "llama-3.3-70b-versatile"
+    status = llm.status()
+    assert status["provider"] == "groq"
+    assert status["fast"] is True
+    assert status["groq_active_model"] == "llama-3.3-70b-versatile"
+    assert status["last_latency_ms"] is not None
+
+
+@pytest.mark.asyncio
+async def test_groq_falls_back_to_available_model(settings):
+    models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        models.append(model)
+        if model == "llama-3.3-70b-versatile":
+            return httpx.Response(
+                404,
+                json={
+                    "error": {
+                        "message": "The model `llama-3.3-70b-versatile` has been decommissioned",
+                        "code": "model_decommissioned",
+                    }
+                },
+            )
+        return httpx.Response(200, json=_completion("پاسخ مدل جایگزین"))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = LLMClient(replace(settings, groq_api_key="gsk-test"), client=client, retry_delay=0)
+
+    reply = await llm.complete([{"role": "user", "content": "سلام"}])
+
+    assert reply.provider == "groq"
+    assert reply.model == "openai/gpt-oss-120b"
+    assert models == ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]
+    assert llm.status()["groq_active_model"] == "openai/gpt-oss-120b"
+
+
+@pytest.mark.asyncio
+async def test_groq_failure_falls_back_to_pollinations(settings):
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "api.groq.com":
+            return httpx.Response(503, text="overloaded")
+        return httpx.Response(200, json=_completion("پاسخ پشتیبان"))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = LLMClient(replace(settings, groq_api_key="gsk-test"), client=client, retry_delay=0)
+
+    reply = await llm.complete([{"role": "user", "content": "سلام"}])
+
+    assert reply.provider == "pollinations"
+    assert hosts[-1] == "text.pollinations.ai"
+
+
+@pytest.mark.asyncio
+async def test_groq_failure_falls_back_to_openrouter_when_configured(settings):
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "api.groq.com":
+            return httpx.Response(500, text="boom")
+        return httpx.Response(200, json=_completion("پاسخ OpenRouter"))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = LLMClient(
+        replace(settings, groq_api_key="gsk-test", openrouter_api_key="or-secret"),
+        client=client,
+        retry_delay=0,
+    )
+
+    reply = await llm.complete([{"role": "user", "content": "سلام"}])
+
+    assert reply.provider == "openrouter"
+    assert hosts[-1] == "openrouter.ai"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_uses_groq_whisper(settings):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"text": "سلام، گزارش امروز آماده است."})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = LLMClient(replace(settings, groq_api_key="gsk-test"), client=client, retry_delay=0)
+
+    result = await llm.transcribe(b"fake-webm", filename="voice.webm")
+
+    assert result.text == "سلام، گزارش امروز آماده است."
+    assert result.model == "whisper-large-v3"
+    request = requests[0]
+    assert request.url.path == "/openai/v1/audio/transcriptions"
+    assert request.headers["authorization"] == "Bearer gsk-test"
+    body = request.content
+    assert b"whisper-large-v3" in body
+    assert b'name="file"' in body
+    assert b'name="language"' in body
+
+
+@pytest.mark.asyncio
+async def test_transcribe_without_key_is_a_persian_error(settings):
+    llm = LLMClient(settings, client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200))))
+    with pytest.raises(LLMError) as excinfo:
+        await llm.transcribe(b"fake")
+    assert "GROQ_API_KEY" in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_warmup_picks_a_served_groq_model(settings):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/openai/v1/models"
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "openai/gpt-oss-120b"}, {"id": "whisper-large-v3"}]},
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = LLMClient(replace(settings, groq_api_key="gsk-test"), client=client, retry_delay=0)
+
+    await llm.warmup()
+
+    status = llm.status()
+    assert status["model"] == "openai/gpt-oss-120b"
+    assert status["groq_active_model"] == "openai/gpt-oss-120b"

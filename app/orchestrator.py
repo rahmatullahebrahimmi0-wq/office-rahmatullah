@@ -98,6 +98,8 @@ class Orchestrator:
         bus: EventBus,
         http: httpx.AsyncClient,
         bamyan: BamyanClient | None = None,
+        images: Any = None,
+        mobile: Any = None,
     ):
         self.settings = settings
         self.store = store
@@ -106,6 +108,8 @@ class Orchestrator:
         self.bus = bus
         self.http = http
         self.bamyan = bamyan
+        self.images = images
+        self.mobile = mobile
         self.scheduler: Any = None
         self._running: dict[str, asyncio.Task] = {}
 
@@ -359,6 +363,8 @@ class Orchestrator:
                 http=self.http,
                 bamyan=self.bamyan,
                 scheduler=self.scheduler,
+                images=self.images,
+                mobile=self.mobile,
             )
             tool_outcome = await run_tool(tool, tool_input, ctx)
             tool_detail = truncate(tool_outcome.detail or "", 8000)
