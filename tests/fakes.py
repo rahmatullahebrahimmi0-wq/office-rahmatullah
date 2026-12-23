@@ -39,6 +39,21 @@ class ScriptedLLM:
             "last_used": None,
         }
 
+    async def stream(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.6,
+        max_tokens: int = 1400,
+        providers: list[str] | None = None,
+    ):
+        reply = await self.complete(
+            messages, temperature=temperature, max_tokens=max_tokens, providers=providers
+        )
+        self.last_used = (reply.provider, reply.model)
+        for index in range(0, len(reply.text), 7):
+            yield reply.text[index:index + 7]
+
     async def transcribe(
         self,
         audio: bytes,

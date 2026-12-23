@@ -124,11 +124,17 @@ class Orchestrator:
 
     def start(self, prompt: str) -> dict[str, Any]:
         task = self.store.create_task(prompt)
-        self.bus.publish(task["id"], "task.created", {"task": task})
-        runner = asyncio.create_task(self.run(task["id"]))
-        self._running[task["id"]] = runner
-        runner.add_done_callback(lambda _: self._running.pop(task["id"], None))
+        self.launch(task["id"])
         return task
+
+    def launch(self, task_id: str) -> None:
+        task = self.store.get_task(task_id)
+        if not task:
+            return
+        self.bus.publish(task_id, "task.created", {"task": task})
+        runner = asyncio.create_task(self.run(task_id))
+        self._running[task_id] = runner
+        runner.add_done_callback(lambda _: self._running.pop(task_id, None))
 
     def cancel(self, task_id: str) -> bool:
         runner = self._running.get(task_id)
@@ -180,6 +186,7 @@ class Orchestrator:
                 finished_at=now_iso(),
                 duration_ms=duration_ms,
             )
+            self.store.add_task_reply(task_id, final_answer)
             final_task = self.store.get_task(task_id)
             self.bus.publish(
                 task_id,
@@ -196,6 +203,9 @@ class Orchestrator:
                 error="اجرای کار به‌دست کاربر متوقف شد.",
                 finished_at=now_iso(),
                 duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+            self.store.add_task_reply(
+                task_id, "اجرای این کار به‌دست کاربر متوقف شد.", failed=True
             )
             self._publish_task(task_id, "task.cancelled")
         except Exception as exc:  # noqa: BLE001 - task must always land in a final state
@@ -222,6 +232,7 @@ class Orchestrator:
                     task_id=task_id,
                     agent_id="engineer",
                 )
+            self.store.add_task_reply(task_id, message, failed=True)
             self._publish_task(task_id, "task.failed")
         finally:
             await self._release_mobile_devices(task_id, mobile_devices)

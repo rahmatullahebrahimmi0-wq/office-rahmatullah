@@ -4,13 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#050b17">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="دفتر رحمت‌الله">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/icon-192.svg">
   <title>اتاق کار رحمت‌الله | دفتر کار هوشمند رحمت‌الله</title>
   <meta name="description" content="دفتر کار هوشمند رحمت‌الله: داشبورد لوکس چندعاملی با هفت کارمند، گفتگوی صوتی، استودیو ویدیو، زمان‌بند انتشار، آمار و اتصال Composio.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23050b17'/%3E%3Cpath d='M20 16h17c8 0 13 4 13 11 0 6-4 9-9 10l10 11H38L29 38h-2v10h-7V16zm7 7v9h9c4 0 6-1 6-5 0-3-2-4-6-4h-9z' fill='%23d9b45b'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/styles.css?v=2.1">
+  <link rel="stylesheet" href="/static/styles.css?v=3.1">
 </head>
 <body>
   <div class="scene" aria-hidden="true">
@@ -206,16 +211,33 @@
             <h1>گفتگوی زنده با مدیر دفتر</h1>
             <p class="muted">مدیر نقشه می‌سازد، کارمندان اجرا می‌کنند و هر گزارش همین‌جا زنده می‌رسد.</p>
           </div>
-          <button class="btn btn-ghost" id="chatNew" type="button">گفتگوی جدید</button>
+          <div class="heading-actions">
+            <button class="btn btn-ghost" id="chatHistoryToggle" type="button">گفتگوها</button>
+            <button class="btn btn-gold" id="chatNew" type="button">گفتگوی جدید</button>
+          </div>
         </div>
 
         <div class="chat-layout">
+          <aside class="conversation-drawer" id="conversationDrawer" aria-label="تاریخچهٔ گفتگوها">
+            <header class="conversation-head">
+              <div><span class="eyebrow">حافظهٔ دفتر</span><h2>گفتگوها</h2></div>
+              <button class="icon-button" id="conversationClose" type="button" aria-label="بستن">×</button>
+            </header>
+            <label class="conversation-search">
+              <span aria-hidden="true">⌕</span>
+              <input id="conversationSearch" type="search" placeholder="جستجو در گفتگوها…" autocomplete="off">
+            </label>
+            <div class="conversation-list" id="conversationList">
+              <p class="muted small">در حال بارگذاری…</p>
+            </div>
+          </aside>
+
           <section class="panel chat-panel">
             <header class="chat-head">
               <div class="manager-id">
                 <span class="manager-avatar">م</span>
                 <div>
-                  <strong>مدیر دفتر</strong>
+                  <strong id="chatConversationTitle">مدیر دفتر</strong>
                   <span><span class="live-dot" id="chatLiveDot"></span><span id="chatManagerStatus">آمادهٔ شنیدن دستور</span></span>
                 </div>
               </div>
@@ -240,7 +262,12 @@
 
             <div class="chat-error" id="chatError" hidden></div>
 
+            <div class="attachment-preview" id="attachmentPreview" hidden></div>
             <form class="chat-composer" id="chatForm" autocomplete="off">
+              <button class="composer-attach" id="chatAttach" type="button" title="افزودن فایل یا تصویر" aria-label="افزودن فایل">
+                <span aria-hidden="true">＋</span>
+              </button>
+              <input id="chatFiles" type="file" multiple hidden accept="image/*,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xlsx">
               <button class="composer-voice" id="chatVoice" type="button" title="ورودی صوتی فارسی">
                 <span aria-hidden="true">◉</span>
                 <span class="sr-only">ورودی صوتی</span>
@@ -249,6 +276,7 @@
               <textarea id="chatPrompt" rows="2" maxlength="8000" placeholder="دستور یا پیام خود را بنویسید… (Ctrl + Enter برای ارسال)"></textarea>
               <button class="composer-send" id="chatSend" type="submit" aria-label="ارسال پیام">↗</button>
             </form>
+            <button class="composer-stop" id="chatStop" type="button" hidden>■ توقف تولید</button>
             <div class="composer-foot">
               <button class="composer-fast" id="chatFast" type="button" aria-pressed="true" title="پاسخ کوتاه و سریع مدیر با Groq، بدون اجرای کامل کارمندان">
                 ⚡ پاسخ فوری
@@ -668,16 +696,36 @@
       </section>
     </main>
 
+    <nav class="mobile-dock" aria-label="ناوبری موبایل">
+      <button class="mobile-dock-link is-active" type="button" data-nav="home"><span>⌂</span><small>خانه</small></button>
+      <button class="mobile-dock-link" type="button" data-nav="chat"><span>◉</span><small>گفتگو</small></button>
+      <button class="mobile-dock-link" type="button" data-nav="employees"><span>◌</span><small>کارمندان</small></button>
+      <button class="mobile-dock-link" type="button" data-nav="cinema"><span>▷</span><small>استودیو</small></button>
+      <button class="mobile-dock-link" type="button" data-nav="settings"><span>⚙</span><small>تنظیمات</small></button>
+    </nav>
+
     <footer class="footer">
-      <span>اتاق کار رحمت‌الله · دفتر کار هوشمند · نسخهٔ ۱.۳</span>
+      <span>اتاق کار رحمت‌الله · دفتر کار هوشمند · نسخهٔ ۲.۰</span>
       <span class="dot-sep" aria-hidden="true">·</span>
       <span>FastAPI + Groq + Cloudflare + MobileRun + Bamyan Cinema + Composio</span>
     </footer>
   </div>
 
+  <div class="auth-gate" id="authGate" hidden>
+    <form class="auth-card" id="authForm" autocomplete="current-password">
+      <span class="brand-mark" aria-hidden="true">ر</span>
+      <span class="eyebrow">ورود امن به دفتر</span>
+      <h1>اتاق کار رحمت‌الله</h1>
+      <p>برای ورود، رمز دسترسی دفتر را وارد کنید. این رمز فقط روی سرور نگهداری می‌شود.</p>
+      <label>رمز ورود<input id="authToken" type="password" required autocomplete="current-password" placeholder="••••••••"></label>
+      <p class="auth-error" id="authError" hidden></p>
+      <button class="btn btn-gold" type="submit">ورود به دفتر</button>
+    </form>
+  </div>
+
   <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
   <noscript><div class="noscript">برای استفاده از دفتر هوشمند، جاوااسکریپت مرورگر را فعال کنید.</div></noscript>
-  <script src="/static/app.js?v=2.1" defer></script>
+  <script src="/static/app.js?v=3.1" defer></script>
 </body>
 </html>

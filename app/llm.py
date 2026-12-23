@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -197,6 +198,103 @@ class LLMClient:
             "اتصال اینترنت و تنظیمات مدل را بررسی کنید. "
             f"جزئیات: {' | '.join(errors[-3:])}"
         )
+
+    async def stream(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.6,
+        max_tokens: int = 1400,
+        providers: list[str] | None = None,
+    ) -> Any:
+        """Yield real provider tokens when streaming is supported, with safe fallback."""
+        selected = providers or self._providers()
+        errors: list[str] = []
+        for provider in selected:
+            produced = False
+            try:
+                async for token in self._stream_once(provider, messages, temperature, max_tokens):
+                    produced = True
+                    yield token
+                if produced:
+                    return
+            except (httpx.HTTPError, LLMError, ValueError) as exc:
+                errors.append(f"{provider}: {exc}")
+                logger.warning("LLM stream failed on %s: %s", provider, exc)
+                if produced:
+                    raise LLMError(f"جریان پاسخ {provider} قطع شد: {exc}") from exc
+        raise LLMError(
+            "هیچ‌کدام از مدل‌های هوش مصنوعی جریان پاسخ ندادند. "
+            f"جزئیات: {' | '.join(errors[-3:])}"
+        )
+
+    async def _stream_once(
+        self,
+        provider: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+    ) -> Any:
+        if provider == "groq":
+            url = f"{self.settings.groq_base_url}/chat/completions"
+            model = self._groq_active_model or self.settings.groq_model
+            headers = {"Authorization": f"Bearer {self.settings.groq_api_key}"}
+        elif provider == "openrouter":
+            url = "https://openrouter.ai/api/v1/chat/completions"
+            model = self.settings.openrouter_model
+            headers = {
+                "Authorization": f"Bearer {self.settings.openrouter_api_key}",
+                "HTTP-Referer": "https://github.com/rahmatullahebrahimmi0-wq/office-rahmatullah",
+                "X-Title": "Office Rahmatullah",
+            }
+        else:
+            url = self.settings.pollinations_endpoint
+            model = self.settings.pollinations_model
+            headers = {}
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        if provider == "pollinations":
+            payload["referrer"] = "office-rahmatullah"
+            wait = self._next_pollinations_at - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(min(wait, 60))
+
+        async with self._client.stream("POST", url, json=payload, headers=headers) as response:
+            if provider == "pollinations":
+                self._next_pollinations_at = (
+                    time.monotonic() + self.settings.pollinations_min_interval
+                )
+            if response.status_code >= 400:
+                body = (await response.aread()).decode(errors="replace")[:220]
+                if provider == "groq" and _is_model_error(response.status_code, body):
+                    raise _ModelUnavailable(f"مدل {model} در دسترس نیست: {body}")
+                raise LLMError(f"کد {response.status_code} از {provider}: {body}")
+            async for line in response.aiter_lines():
+                line = line.strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if not data or data == "[DONE]":
+                    continue
+                try:
+                    event = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                choices = event.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                text = delta.get("content")
+                if text:
+                    yield text
+        self.last_used = (provider, model)
+        self.last_latency_ms = 0
 
     async def _call(
         self,

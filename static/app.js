@@ -18,6 +18,16 @@
     homeVoice: $("#homeVoice"),
     homeVoiceStatus: $("#homeVoiceStatus"),
     chatNew: $("#chatNew"),
+    chatHistoryToggle: $("#chatHistoryToggle"),
+    conversationDrawer: $("#conversationDrawer"),
+    conversationList: $("#conversationList"),
+    conversationSearch: $("#conversationSearch"),
+    conversationClose: $("#conversationClose"),
+    chatConversationTitle: $("#chatConversationTitle"),
+    chatAttach: $("#chatAttach"),
+    chatFiles: $("#chatFiles"),
+    attachmentPreview: $("#attachmentPreview"),
+    chatStop: $("#chatStop"),
     chatLiveDot: $("#chatLiveDot"),
     chatManagerStatus: $("#chatManagerStatus"),
     chatMode: $("#chatMode"),
@@ -109,6 +119,10 @@
     healingDetailBadge: $("#healingDetailBadge"),
     settingsHealCheck: $("#settingsHealCheck"),
     settingsHealingState: $("#settingsHealingState"),
+    authGate: $("#authGate"),
+    authForm: $("#authForm"),
+    authToken: $("#authToken"),
+    authError: $("#authError"),
     toasts: $("#toasts"),
   };
 
@@ -147,6 +161,14 @@
     fastMode: true,
     instantBusy: false,
     instantHistory: [],
+    conversations: [],
+    conversationId: "",
+    conversationTitle: "",
+    attachments: [],
+    editMessageId: "",
+    editBubbleId: "",
+    instantController: null,
+    installPrompt: null,
     recorder: null,
     recorderStream: null,
     recorderChunks: [],
@@ -485,8 +507,13 @@
   }
 
   async function api(path, options = {}) {
-    const { method = "GET", body, timeout = 30000 } = options;
+    const { method = "GET", body, timeout = 30000, signal: externalSignal } = options;
     const controller = new AbortController();
+    const abortFromOutside = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener("abort", abortFromOutside, { once: true });
+    }
     const timer = window.setTimeout(() => controller.abort(), timeout);
     try {
       const response = await fetch(path, {
@@ -502,6 +529,7 @@
         data = null;
       }
       if (!response.ok) {
+        if (response.status === 401 && data?.auth_required) showAuthGate();
         const detail = data?.detail;
         let message = "درخواست انجام نشد.";
         if (typeof detail === "string") message = detail;
@@ -515,6 +543,28 @@
       return data;
     } finally {
       window.clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener("abort", abortFromOutside);
+    }
+  }
+
+  function showAuthGate(message = "") {
+    if (!els.authGate) return;
+    els.authGate.hidden = false;
+    if (els.authError) {
+      els.authError.hidden = !message;
+      els.authError.textContent = message;
+    }
+    window.setTimeout(() => els.authToken?.focus(), 100);
+  }
+
+  async function checkAuth() {
+    try {
+      const response = await fetch("/api/auth/me");
+      const data = await response.json();
+      if (data.required && !data.authenticated) showAuthGate();
+      else if (els.authGate) els.authGate.hidden = true;
+    } catch {
+      /* server reachability is handled by the regular status load */
     }
   }
 
@@ -541,6 +591,7 @@
     state.view = target;
     $$(".view").forEach((view) => view.classList.toggle("is-active", view.dataset.view === target));
     $$(".nav-link").forEach((link) => link.classList.toggle("is-active", link.dataset.nav === target));
+    $$(".mobile-dock-link").forEach((link) => link.classList.toggle("is-active", link.dataset.nav === target));
     if (updateHash) {
       try {
         window.history.replaceState(null, "", `#${target}`);
@@ -565,6 +616,7 @@
 
   async function init() {
     bindEvents();
+    await checkAuth();
     initVoiceSupport();
     const hash = window.location.hash.replace("#", "");
     setView(hash || "home", { updateHash: false });
@@ -575,9 +627,14 @@
       loadHistory(),
       loadSchedules(),
       loadHealing(),
+      loadConversations(),
     ]);
     if (results.every((item) => item.status === "rejected")) {
       toast("اتصال به سرور دفتر برقرار نشد. صفحه را دوباره بارگذاری کنید.", "error", 8000);
+    }
+    const lastConversation = readStorage("office.lastConversation");
+    if (lastConversation && state.conversations.some((item) => item.id === lastConversation)) {
+      openConversation(lastConversation);
     }
     window.setInterval(loadSchedules, 30000);
     window.setInterval(loadStatus, 60000);
@@ -586,6 +643,28 @@
     window.addEventListener("hashchange", () => {
       const next = window.location.hash.replace("#", "") || "home";
       if (next !== state.view) setView(next, { updateHash: false });
+    });
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+    window.addEventListener("beforeinstallprompt", (event) => {
+      event.preventDefault();
+      state.installPrompt = event;
+      const home = $("#view-home");
+      if (!home || $(".install-banner", home)) return;
+      const banner = document.createElement("div");
+      banner.className = "install-banner";
+      banner.innerHTML = '<span><strong>نصب روی اندروید:</strong> دفتر را مثل یک اپلیکیشن روی صفحهٔ اصلی داشته باشید.</span><span><button type="button" data-install-pwa>نصب</button><button type="button" data-dismiss-install aria-label="بستن">×</button></span>';
+      home.prepend(banner);
+      banner.addEventListener("click", async (clickEvent) => {
+        if (clickEvent.target.closest("[data-dismiss-install]")) banner.remove();
+        if (clickEvent.target.closest("[data-install-pwa]") && state.installPrompt) {
+          state.installPrompt.prompt();
+          await state.installPrompt.userChoice.catch(() => null);
+          state.installPrompt = null;
+          banner.remove();
+        }
+      });
     });
   }
 
@@ -604,6 +683,24 @@
         els.chatPrompt.value = chatPrompt.dataset.chatPrompt || "";
         updateChatCount();
         els.chatPrompt.focus();
+        return;
+      }
+      const copy = event.target.closest("[data-copy]");
+      if (copy) {
+        navigator.clipboard?.writeText(copy.dataset.copy || "").then(
+          () => toast("پیام کپی شد.", "success", 1800),
+          () => toast("کپی ممکن نشد.", "error")
+        );
+        return;
+      }
+      const edit = event.target.closest("[data-edit-message]");
+      if (edit) {
+        state.editMessageId = edit.dataset.editMessage || "";
+        state.editBubbleId = edit.closest(".bubble")?.dataset.bubbleId || "";
+        els.chatPrompt.value = edit.dataset.editContent || "";
+        updateChatCount();
+        els.chatPrompt.focus();
+        toast("متن را ویرایش کنید و دوباره بفرستید.", "info");
         return;
       }
       const speak = event.target.closest("[data-speak]");
@@ -689,14 +786,61 @@
       }
     });
 
-    els.chatNew.addEventListener("click", () => {
-      if (state.busy) {
-        toast("یک کار در حال اجراست؛ اول آن را متوقف کنید.", "info");
-        return;
-      }
-      resetChat();
-      els.chatPrompt.focus();
-    });
+    els.chatNew.addEventListener("click", newConversation);
+    if (els.chatHistoryToggle) {
+      els.chatHistoryToggle.addEventListener("click", async () => {
+        await loadConversations(els.conversationSearch?.value || "");
+        toggleConversationDrawer(true);
+      });
+    }
+    if (els.conversationClose) {
+      els.conversationClose.addEventListener("click", () => toggleConversationDrawer(false));
+    }
+    if (els.conversationSearch) {
+      let searchTimer = 0;
+      els.conversationSearch.addEventListener("input", () => {
+        window.clearTimeout(searchTimer);
+        searchTimer = window.setTimeout(() => loadConversations(els.conversationSearch.value), 250);
+      });
+    }
+    if (els.conversationList) {
+      els.conversationList.addEventListener("click", (event) => {
+        const rename = event.target.closest("[data-rename-conversation]");
+        if (rename) {
+          event.stopPropagation();
+          renameConversation(rename.dataset.renameConversation);
+          return;
+        }
+        const remove = event.target.closest("[data-delete-conversation]");
+        if (remove) {
+          event.stopPropagation();
+          deleteConversation(remove.dataset.deleteConversation);
+          return;
+        }
+        const item = event.target.closest("[data-conversation-id]");
+        if (item) openConversation(item.dataset.conversationId);
+      });
+    }
+    if (els.chatAttach) els.chatAttach.addEventListener("click", () => els.chatFiles?.click());
+    if (els.chatFiles) els.chatFiles.addEventListener("change", (event) => handleAttachmentFiles(event.target.files));
+    if (els.attachmentPreview) {
+      els.attachmentPreview.addEventListener("click", (event) => {
+        const remove = event.target.closest("[data-remove-attachment]");
+        if (!remove) return;
+        state.attachments.splice(Number(remove.dataset.removeAttachment), 1);
+        renderAttachmentPreview();
+      });
+    }
+    if (els.chatStop) {
+      els.chatStop.addEventListener("click", () => {
+        if (state.instantController) {
+          state.instantController.abort();
+          toast("تولید پاسخ متوقف شد.", "info");
+        } else {
+          cancelTask();
+        }
+      });
+    }
 
     els.homeVoice.addEventListener("click", () =>
       startVoice({
@@ -721,6 +865,25 @@
       })
     );
 
+    if (els.authForm) {
+      els.authForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const token = String(els.authToken?.value || "").trim();
+        if (!token) return;
+        try {
+          const response = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token }),
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(data.detail || "ورود ممکن نشد.");
+          window.location.reload();
+        } catch (error) {
+          showAuthGate(error.message || "ورود ممکن نشد.");
+        }
+      });
+    }
     els.cancelBtn.addEventListener("click", cancelTask);
     els.employeesRefresh.addEventListener("click", () => {
       loadStats();
@@ -1821,23 +1984,88 @@
     return '<span class="typing" aria-label="در حال نوشتن"><i></i><i></i><i></i></span>';
   }
 
-  function appendBubble(role, content, { id = "", pending = false } = {}) {
+  function fmtMessageTime(value) {
+    if (!value) return fmtClock();
+    try {
+      return new Date(value).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" });
+    } catch {
+      return fmtClock();
+    }
+  }
+
+  function attachmentHtml(attachments) {
+    if (!Array.isArray(attachments) || !attachments.length) return "";
+    return `<div class="bubble-attachments">${attachments
+      .map((item) => {
+        const url = escapeAttr(item.url || "");
+        const name = escapeHtml(item.name || "فایل");
+        const isImage = String(item.content_type || "").startsWith("image/");
+        return `<span class="bubble-attachment">${isImage ? `<img src="${url}" alt="${name}" loading="lazy">` : "📎"}<a href="${url}" target="_blank" rel="noopener">${name}</a></span>`;
+      })
+      .join("")}</div>`;
+  }
+
+  function bubbleActions(role, messageId, content) {
+    const copy = `<button type="button" data-copy="${escapeAttr(content)}">کپی</button>`;
+    if (role === "manager") {
+      return `<div class="bubble-actions">${copy}<button type="button" data-speak="${escapeAttr(content)}">شنیدن</button></div>`;
+    }
+    return `<div class="bubble-actions">${copy}${messageId ? `<button type="button" data-edit-message="${escapeAttr(messageId)}" data-edit-content="${escapeAttr(content)}">ویرایش</button>` : ""}</div>`;
+  }
+
+  function appendBubble(role, content, { id = "", pending = false, messageId = "", attachments = [], createdAt = "", actions = true } = {}) {
     const bubble = document.createElement("article");
     bubble.className = `bubble bubble-${role}`;
     const bubbleId = id || uid("bubble");
     bubble.dataset.bubbleId = bubbleId;
+    if (messageId) bubble.dataset.messageId = messageId;
     if (pending) bubble.dataset.pending = "true";
     const avatar = role === "manager" ? "م" : "ر";
     const name = role === "manager" ? "مدیر دفتر" : "شما";
     bubble.innerHTML = `
       <span class="bubble-avatar" aria-hidden="true">${avatar}</span>
       <div class="bubble-body">
-        <div class="bubble-meta"><strong>${name}</strong><span>${fmtClock()}</span></div>
+        <div class="bubble-meta"><strong>${name}</strong><span>${fmtMessageTime(createdAt)}</span></div>
         <div class="bubble-content">${content}</div>
+        ${attachmentHtml(attachments)}
+        ${actions ? bubbleActions(role, messageId, content) : ""}
       </div>`;
     els.chatStream.appendChild(bubble);
     scrollChat();
     return bubbleId;
+  }
+
+  function setBubbleMessageId(bubbleId, messageId) {
+    const bubble = els.chatStream.querySelector(`[data-bubble-id="${bubbleId}"]`);
+    if (!bubble || !messageId) return;
+    bubble.dataset.messageId = messageId;
+    if (bubble.classList.contains("bubble-user")) {
+      const oldActions = bubble.querySelector(".bubble-actions");
+      if (oldActions) oldActions.remove();
+      const content = bubble.querySelector(".bubble-content")?.innerHTML || "";
+      const body = bubble.querySelector(".bubble-body");
+      if (body) body.insertAdjacentHTML("beforeend", bubbleActions("user", messageId, content));
+    }
+  }
+
+  function renderMessages(messages) {
+    els.chatStream.innerHTML = '<div class="chat-date">گفتگوی ذخیره‌شده · دفتر کار هوشمند</div>';
+    if (!messages?.length) {
+      els.chatStream.innerHTML = WELCOME_HTML;
+      return;
+    }
+    messages.forEach((message) => {
+      const role = message.role === "assistant" ? "manager" : "user";
+      const raw = String(message.content || "");
+      const content = role === "manager" ? `<div class="markdown">${renderMarkdown(raw)}</div>` : escapeHtml(raw).replace(/\n/g, "<br>");
+      appendBubble(role, content, {
+        messageId: message.id,
+        attachments: message.meta?.attachments || [],
+        createdAt: message.created_at,
+        actions: true,
+      });
+    });
+    scrollChat();
   }
 
   function updateBubble(id, content, { pending = false } = {}) {
@@ -1846,6 +2074,11 @@
     if (!bubble) return;
     const body = bubble.querySelector(".bubble-content");
     if (body) body.innerHTML = content;
+    const role = bubble.classList.contains("bubble-manager") ? "manager" : "user";
+    const oldActions = bubble.querySelector(".bubble-actions");
+    if (oldActions) oldActions.remove();
+    const bodyNode = bubble.querySelector(".bubble-body");
+    if (bodyNode) bodyNode.insertAdjacentHTML("beforeend", bubbleActions(role, bubble.dataset.messageId || "", content));
     if (pending) bubble.dataset.pending = "true";
     else delete bubble.dataset.pending;
     scrollChat();
@@ -1868,6 +2101,13 @@
     state.task = null;
     state.done = false;
     state.pendingBubbleId = "";
+    state.conversationId = "";
+    state.conversationTitle = "";
+    state.attachments = [];
+    state.editMessageId = "";
+    state.editBubbleId = "";
+    renderAttachmentPreview();
+    if (els.chatConversationTitle) els.chatConversationTitle.textContent = "مدیر دفتر";
     resetTaskUI("");
     resetLiveEmployees();
     setOffice("idle");
@@ -1912,6 +2152,205 @@
     if (busy) els.chatManagerStatus.textContent = "در حال هماهنگی کارمندان…";
   }
 
+  async function loadConversations(query = "") {
+    if (!els.conversationList) return;
+    try {
+      const suffix = query ? `?q=${encodeURIComponent(query)}` : "";
+      const data = await api(`/api/conversations${suffix}`);
+      state.conversations = data.conversations || [];
+      renderConversationList();
+    } catch {
+      els.conversationList.innerHTML = '<p class="muted small">تاریخچه در دسترس نیست.</p>';
+    }
+  }
+
+  function renderConversationList() {
+    if (!els.conversationList) return;
+    if (!state.conversations.length) {
+      els.conversationList.innerHTML = '<p class="muted small">هنوز گفتگویی ذخیره نشده است.</p>';
+      return;
+    }
+    els.conversationList.innerHTML = state.conversations
+      .map((item) => {
+        const title = escapeHtml(item.title || "گفتگوی جدید");
+        const preview = escapeHtml(truncate(item.preview || "بدون پیام", 70));
+        const when = item.updated_at ? fmtDate(item.updated_at) : "";
+        return `<div class="conversation-item ${item.id === state.conversationId ? "is-active" : ""}" data-conversation-id="${escapeAttr(item.id)}" role="button" tabindex="0">
+          <div class="conversation-meta"><span>${toFa(item.message_count || 0)} پیام</span><span>${escapeHtml(when)}</span></div>
+          <strong>${title}</strong>
+          <small>${preview}</small>
+          <span class="conversation-tools"><button type="button" data-rename-conversation="${escapeAttr(item.id)}" aria-label="تغییر نام">✎</button><button class="conversation-delete" type="button" data-delete-conversation="${escapeAttr(item.id)}" aria-label="حذف گفتگو">×</button></span>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function toggleConversationDrawer(force) {
+    if (!els.conversationDrawer) return;
+    const open = typeof force === "boolean" ? force : !els.conversationDrawer.classList.contains("is-open");
+    els.conversationDrawer.classList.toggle("is-open", open);
+    if (window.innerWidth <= 980) {
+      let backdrop = $(".conversation-close-backdrop");
+      if (open && !backdrop) {
+        backdrop = document.createElement("div");
+        backdrop.className = "conversation-close-backdrop";
+        backdrop.addEventListener("click", () => toggleConversationDrawer(false));
+        document.body.appendChild(backdrop);
+      } else if (!open && backdrop) {
+        backdrop.remove();
+      }
+    }
+  }
+
+  async function newConversation() {
+    if (state.busy || state.instantBusy) {
+      toast("یک کار در حال اجراست؛ اول آن را متوقف کنید.", "info");
+      return;
+    }
+    try {
+      const data = await api("/api/conversations", { method: "POST", body: { title: "گفتگوی جدید" } });
+      state.conversationId = data.conversation.id;
+      state.conversationTitle = data.conversation.title;
+      writeStorage("office.lastConversation", state.conversationId);
+      resetChat();
+      state.conversationId = data.conversation.id;
+      state.conversationTitle = data.conversation.title;
+      els.chatConversationTitle.textContent = "مدیر دفتر";
+      toggleConversationDrawer(false);
+      await loadConversations();
+      els.chatPrompt.focus();
+    } catch (error) {
+      toast(error.message || "ساخت گفتگوی جدید ممکن نشد.", "error");
+    }
+  }
+
+  async function ensureConversation() {
+    if (state.conversationId) return state.conversationId;
+    const data = await api("/api/conversations", { method: "POST", body: { title: "گفتگوی جدید" } });
+    state.conversationId = data.conversation.id;
+    state.conversationTitle = data.conversation.title;
+    writeStorage("office.lastConversation", state.conversationId);
+    await loadConversations();
+    return state.conversationId;
+  }
+
+  async function openConversation(conversationId) {
+    if (!conversationId || conversationId === state.conversationId) {
+      toggleConversationDrawer(false);
+      return;
+    }
+    if (state.busy || state.instantBusy) {
+      toast("یک کار در حال اجراست؛ اول آن را متوقف کنید.", "info");
+      return;
+    }
+    try {
+      const data = await api(`/api/conversations/${conversationId}`);
+      closeStream();
+      state.conversationId = data.conversation.id;
+      state.conversationTitle = data.conversation.title;
+      writeStorage("office.lastConversation", state.conversationId);
+      state.taskId = null;
+      state.task = null;
+      state.done = false;
+      state.pendingBubbleId = "";
+      resetTaskUI("");
+      renderMessages(data.messages || []);
+      els.chatConversationTitle.textContent = data.conversation.title || "مدیر دفتر";
+      els.chatManagerStatus.textContent = "گفتگو بازیابی شد";
+      setOffice("idle");
+      toggleConversationDrawer(false);
+      await loadConversations();
+      const last = (data.messages || []).slice(-1)[0];
+      if (last?.task_id && last.role === "user") {
+        try {
+          const taskData = await api(`/api/tasks/${last.task_id}`);
+          if (!["completed", "failed", "cancelled"].includes(taskData.task.status)) {
+            state.taskId = last.task_id;
+            state.pendingBubbleId = appendBubble("manager", typingHtml(), { pending: true });
+            resetTaskUI(last.content || "");
+            applySnapshot(taskData);
+            if (!state.done) watchTask(last.task_id);
+          }
+        } catch {
+          /* task may have been pruned; the message remains readable */
+        }
+      }
+    } catch (error) {
+      toast(error.message || "بازکردن گفتگو ممکن نشد.", "error");
+    }
+  }
+
+  async function renameConversation(conversationId) {
+    const current = state.conversations.find((item) => item.id === conversationId);
+    const title = window.prompt("نام جدید گفتگو:", current?.title || "گفتگو");
+    if (!title || !title.trim()) return;
+    try {
+      const data = await api(`/api/conversations/${conversationId}`, {
+        method: "PATCH",
+        body: { title: title.trim() },
+      });
+      if (state.conversationId === conversationId) {
+        state.conversationTitle = data.conversation.title;
+        els.chatConversationTitle.textContent = data.conversation.title;
+      }
+      await loadConversations(els.conversationSearch?.value || "");
+      toast("نام گفتگو تغییر کرد.", "success");
+    } catch (error) {
+      toast(error.message || "تغییر نام ممکن نشد.", "error");
+    }
+  }
+
+  async function deleteConversation(conversationId) {
+    if (!conversationId || !window.confirm("این گفتگو و پیام‌هایش حذف شوند؟")) return;
+    try {
+      await api(`/api/conversations/${conversationId}`, { method: "DELETE" });
+      if (state.conversationId === conversationId) {
+        state.conversationId = "";
+        state.conversationTitle = "";
+        resetChat();
+      }
+      await loadConversations(els.conversationSearch?.value || "");
+      toast("گفتگو حذف شد.", "success");
+    } catch (error) {
+      toast(error.message || "حذف گفتگو ممکن نشد.", "error");
+    }
+  }
+
+  async function uploadAttachment(file) {
+    const form = new FormData();
+    form.append("file", file);
+    const response = await fetch("/api/uploads", { method: "POST", body: form });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || "بارگذاری فایل ممکن نشد.");
+    return data;
+  }
+
+  function renderAttachmentPreview() {
+    if (!els.attachmentPreview) return;
+    els.attachmentPreview.hidden = !state.attachments.length;
+    els.attachmentPreview.innerHTML = state.attachments
+      .map((item, index) => `<span class="attachment-chip">📎 ${escapeHtml(item.name)} <button type="button" data-remove-attachment="${index}" aria-label="حذف پیوست">×</button></span>`)
+      .join("");
+  }
+
+  async function handleAttachmentFiles(fileList) {
+    const files = Array.from(fileList || []).slice(0, Math.max(0, 8 - state.attachments.length));
+    for (const file of files) {
+      if (file.size > 20 * 1024 * 1024) {
+        toast(`«${file.name}» بزرگ‌تر از ۲۰ مگابایت است.`, "error");
+        continue;
+      }
+      try {
+        const uploaded = await uploadAttachment(file);
+        state.attachments.push(uploaded);
+        renderAttachmentPreview();
+      } catch (error) {
+        toast(error.message || "بارگذاری فایل ممکن نشد.", "error");
+      }
+    }
+    if (els.chatFiles) els.chatFiles.value = "";
+  }
+
   async function startTask(prompt) {
     if (state.busy) {
       toast("یک کار در حال اجراست؛ اول آن را متوقف کنید.", "info");
@@ -1924,7 +2363,8 @@
     state.task = null;
     state.done = false;
     resetLiveEmployees();
-    appendBubble("user", escapeHtml(clean).replace(/\n/g, "<br>"));
+    const attachments = state.attachments.slice();
+    const userBubble = appendBubble("user", escapeHtml(clean).replace(/\n/g, "<br>"), { attachments });
     state.pendingBubbleId = appendBubble("manager", typingHtml(), { pending: true });
     resetTaskUI(clean);
     setBusy(true);
@@ -1932,14 +2372,30 @@
     setProgress(5, "مدیر دفتر در حال ساخت نقشه…");
     setEmployeeLive("manager", "planning", "ساخت نقشهٔ اجرا", 8);
     try {
-      const result = await api("/api/tasks", { method: "POST", body: { prompt: clean } });
+      const conversationId = await ensureConversation();
+      if (state.editMessageId) {
+        await api(`/api/conversations/${conversationId}/messages/${state.editMessageId}`, { method: "DELETE" }).catch(() => {});
+        if (state.editBubbleId) {
+          els.chatStream.querySelector(`[data-bubble-id="${state.editBubbleId}"]`)?.remove();
+        }
+        state.editMessageId = "";
+        state.editBubbleId = "";
+      }
+      const result = await api(`/api/conversations/${conversationId}/messages`, {
+        method: "POST",
+        body: { content: clean, mode: "task", attachments },
+        timeout: 45000,
+      });
+      setBubbleMessageId(userBubble, result.message?.id);
+      state.attachments = [];
+      renderAttachmentPreview();
       state.taskId = result.task_id;
       state.task = result.task;
       state.done = false;
       writeStorage("office.lastTask", state.taskId);
       setProgress(10, "کار ثبت شد؛ اتصال به جریان زنده…");
       watchTask(state.taskId);
-      loadHistory();
+      loadConversations();
     } catch (error) {
       setBusy(false);
       setOffice("error");
@@ -1949,7 +2405,6 @@
       toast(error.message || "ثبت کار ممکن نشد.", "error");
     }
   }
-
 
   async function startInstant(prompt) {
     if (state.instantBusy) {
@@ -1961,39 +2416,105 @@
     setView("chat");
     state.instantBusy = true;
     if (els.chatSend) els.chatSend.disabled = true;
+    if (els.chatStop) els.chatStop.hidden = false;
     els.chatManagerStatus.textContent = "مدیر در حال پاسخ فوری…";
     setOffice("busy");
-    appendBubble("user", escapeHtml(clean).replace(/\n/g, "<br>"));
+    const attachments = state.attachments.slice();
+    const userBubble = appendBubble("user", escapeHtml(clean).replace(/\n/g, "<br>"), { attachments });
     const bubbleId = appendBubble("manager", typingHtml(), { pending: true });
     const startedAt = performance.now();
+    state.instantController = new AbortController();
     try {
-      const result = await api("/api/chat/instant", {
+      const conversationId = await ensureConversation();
+      if (state.editMessageId) {
+        await api(`/api/conversations/${conversationId}/messages/${state.editMessageId}`, { method: "DELETE" }).catch(() => {});
+        if (state.editBubbleId) {
+          els.chatStream.querySelector(`[data-bubble-id="${state.editBubbleId}"]`)?.remove();
+        }
+        state.editMessageId = "";
+        state.editBubbleId = "";
+      }
+      const response = await fetch(`/api/conversations/${conversationId}/stream`, {
         method: "POST",
-        body: { message: clean, history: state.instantHistory.slice(-6) },
-        timeout: 25000,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: clean, mode: "instant", attachments }),
+        signal: state.instantController.signal,
       });
-      const elapsed = result.roundtrip_ms || Math.round(performance.now() - startedAt);
-      state.instantHistory.push(
-        { role: "user", content: clean },
-        { role: "assistant", content: result.reply || "" }
-      );
-      if (state.instantHistory.length > 12) state.instantHistory = state.instantHistory.slice(-12);
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "جریان پاسخ شروع نشد.");
+      }
+      if (!response.body) throw new Error("مرورگر جریان پاسخ را پشتیبانی نمی‌کند.");
+      state.attachments = [];
+      renderAttachmentPreview();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let partial = "";
+      let replyId = "";
+      let provider = "";
+      let model = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop() || "";
+        for (const frame of frames) {
+          const line = frame.split("\n").find((item) => item.startsWith("data:"));
+          if (!line) continue;
+          let event;
+          try {
+            event = JSON.parse(line.slice(5).trim());
+          } catch {
+            continue;
+          }
+          if (event.type === "meta") {
+            setBubbleMessageId(userBubble, event.user_message_id);
+          } else if (event.type === "delta") {
+            partial += event.text || "";
+            updateBubble(
+              bubbleId,
+              `<div class="markdown">${renderMarkdown(partial)}</div><span class="typing" aria-label="در حال نوشتن"><i></i><i></i><i></i></span>`
+            );
+          } else if (event.type === "done") {
+            replyId = event.message?.id || "";
+            provider = event.provider || "";
+            model = event.model || "";
+            partial = event.message?.content || partial;
+          } else if (event.type === "error") {
+            throw new Error(event.message || "خطا در جریان پاسخ.");
+          }
+        }
+      }
+      const elapsed = Math.round(performance.now() - startedAt);
       updateBubble(
         bubbleId,
-        `<div class="markdown">${renderMarkdown(result.reply || "")}</div>
-         <div class="bubble-time">${escapeHtml(providerLabel(result.provider))} · ${escapeHtml(result.model || "")} · ${fmtDuration(elapsed)}${result.fast ? " · پاسخ فوری" : ""}</div>`
+        `<div class="markdown">${renderMarkdown(partial)}</div>
+         <div class="bubble-time">${escapeHtml(providerLabel(provider))}${model ? ` · ${escapeHtml(model)}` : ""} · ${fmtDuration(elapsed)} · جریان زنده</div>`
       );
-      els.chatManagerStatus.textContent = result.fast ? "پاسخ فوری آماده شد" : "پاسخ آماده شد";
+      const bubble = els.chatStream.querySelector(`[data-bubble-id="${bubbleId}"]`);
+      if (bubble && replyId) bubble.dataset.messageId = replyId;
+      els.chatManagerStatus.textContent = "پاسخ آماده شد";
       setOffice("idle");
-      speakText(result.reply || "");
+      speakText(partial);
+      loadConversations();
     } catch (error) {
-      updateBubble(bubbleId, `<p>${escapeHtml(error.message || "پاسخ فوری آماده نشد.")}</p>`);
-      els.chatManagerStatus.textContent = "خطا در پاسخ فوری";
-      setOffice("error");
-      toast(error.message || "پاسخ فوری آماده نشد.", "error");
+      if (error?.name === "AbortError") {
+        updateBubble(bubbleId, '<p>تولید پاسخ متوقف شد. پیام شما ذخیره شده است.</p>');
+        els.chatManagerStatus.textContent = "تولید متوقف شد";
+        setOffice("idle");
+      } else {
+        updateBubble(bubbleId, `<p>${escapeHtml(error.message || "پاسخ فوری آماده نشد.")}</p>`);
+        els.chatManagerStatus.textContent = "خطا در پاسخ فوری";
+        setOffice("error");
+        toast(error.message || "پاسخ فوری آماده نشد.", "error");
+      }
     } finally {
       state.instantBusy = false;
+      state.instantController = null;
       if (els.chatSend) els.chatSend.disabled = false;
+      if (els.chatStop) els.chatStop.hidden = true;
     }
   }
 

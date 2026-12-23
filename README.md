@@ -78,6 +78,12 @@
 - رابط فارسی RTL با طراحی تیره و طلایی، کارت کارمندان، تایم‌لاین زنده و پاسخ نهایی.
 - اجرای مرحله‌به‌مرحله با گزارش مستقل هر کارمند و امکان توقف کار.
 - مغز سه‌لایه: **Groq** (اولویت، پاسخ زیر یک ثانیه) ← **OpenRouter** ← **Pollinations** رایگان.
+- **گفتگوهای ماندگار** در SQLite با تاریخچه، جستجو، تغییر نام و حذف؛ پاسخ مدیر حتی پس از بستن مرورگر می‌ماند.
+- **استریم واقعی توکن‌ها** روی `/api/conversations/{id}/stream` با امکان توقف تولید.
+- **پیوست فایل و تصویر** (تا ۲۰ مگابایت) با ذخیرهٔ امن و نمایش در حباب پیام.
+- **PWA قابل نصب** روی اندروید با manifest، service worker، آیکون و نوار پایین موبایل.
+- **ورود اختیاری با رمز** (`OFFICE_ACCESS_TOKEN`) و هدرهای امنیتی؛ بدون تنظیم رمز، دفتر مثل قبل باز است.
+- **APIهای داشبورد** برای تحلیل، تقویم و پروژه‌ها با دادهٔ واقعی SQLite.
 - مکالمهٔ فوری و صوتی مدیر دفتر: تبدیل گفتار با **Whisper large-v3** در Groq و پاسخ کوتاه با مدل Groq.
 - ساخت تصویر با **Cloudflare Workers AI** و بازگشت خودکار به Pollinations در صورت نبود مجوز.
 - کنترل گوشی واقعی با **MobileRun**: مرورگر، فیسبوک شخصی و یوتیوب از طریق ابزارهای `mobile_*`؛ روشن/خاموش خودکار گوشی برای صرفه‌جویی در اعتبار دقیقه‌ای.
@@ -166,6 +172,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 12000
 | `TELEGRAM_CHAT_ID` | خالی | کانال/چت پیش‌فرض تلگرام. |
 | `YOUTUBE_PRIVACY` | `unlisted` | حریم خصوصی پیش‌فرض ویدیو. |
 | `DRIVE_ARCHIVE_FOLDER_ID` | خالی | پوشهٔ پیش‌فرض بایگانی درایو. |
+| `OFFICE_ACCESS_TOKEN` | خالی | اگر تنظیم شود، APIها با کوکی/توکن محافظت می‌شوند و صفحهٔ ورود نمایش داده می‌شود. |
 | `OFFICE_DATA_DIR` | `./data` | مسیر پایگاه‌داده و فایل‌های کار. |
 | `OFFICE_MAX_STEPS` | `8` | حداکثر گام‌های یک نقشه. |
 | `REQUEST_TIMEOUT` | `120` | مهلت درخواست‌های عمومی. |
@@ -339,6 +346,23 @@ curl -X POST http://localhost:12000/api/schedules \
 | GET | `/api/employees` | فهرست هفت کارمند و ابزارهایشان |
 | GET | `/api/status` | وضعیت Groq، تصویر Cloudflare، MobileRun، Composio، بامیان، خودترمیمی و زمان‌بند |
 | POST | `/api/chat/instant` | پاسخ فوری مدیر با Groq (بدون اجرای کارمندان) |
+| GET | `/api/conversations?q=` | فهرست و جستجوی گفتگوهای ماندگار |
+| POST | `/api/conversations` | ساخت گفتگوی جدید |
+| GET | `/api/conversations/{id}` | دریافت گفتگو و همهٔ پیام‌ها |
+| PATCH | `/api/conversations/{id}` | تغییر نام گفتگو |
+| DELETE | `/api/conversations/{id}` | حذف گفتگو |
+| DELETE | `/api/conversations/{id}/messages/{message_id}` | حذف پیام (ویرایش/بازفرست) |
+| POST | `/api/conversations/{id}/messages` | ارسال پیام؛ `mode=instant` یا `mode=task` |
+| POST | `/api/conversations/{id}/stream` | استریم واقعی SSE پاسخ مدیر |
+| POST | `/api/uploads` | بارگذاری امن فایل/تصویر |
+| GET | `/api/analytics?days=7` | آمار واقعی کارها، کارمندان و گفتگوها |
+| GET | `/api/calendar` | زمان‌بندی‌ها و رخدادهای کاری |
+| GET | `/api/projects` | پروژه‌های ساخته‌شده از کارها و پیشرفت گام‌ها |
+| GET | `/api/auth/me` | وضعیت ورود و نیاز به رمز |
+| POST | `/api/auth/login` | ورود با `OFFICE_ACCESS_TOKEN` |
+| POST | `/api/auth/logout` | خروج |
+| GET | `/manifest.webmanifest` | manifest نصب PWA |
+| GET | `/sw.js` | service worker |
 | POST | `/api/voice/transcribe` | تبدیل گفتار به متن با Whisper |
 | GET | `/api/mobile/devices` | گوشی‌های MobileRun و وضعیتشان |
 | GET | `/api/healing` | خلاصه و پرونده‌های خودترمیمی |

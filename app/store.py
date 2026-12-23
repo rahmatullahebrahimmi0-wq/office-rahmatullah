@@ -183,6 +183,31 @@ class Store:
                     ON healing_issues (created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_healing_status
                     ON healing_issues (status, updated_at DESC);
+                CREATE TABLE IF NOT EXISTS conversations (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    archived INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS messages (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    task_id TEXT DEFAULT '',
+                    provider TEXT DEFAULT '',
+                    model TEXT DEFAULT '',
+                    meta_json TEXT DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (conversation_id) REFERENCES conversations (id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_conversations_updated
+                    ON conversations (archived, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_messages_conversation
+                    ON messages (conversation_id, created_at ASC);
+                CREATE INDEX IF NOT EXISTS idx_messages_task
+                    ON messages (task_id);
                 """
             )
             columns = {
@@ -642,6 +667,196 @@ class Store:
             "last_issue_at": last_row["created_at"] if last_row else "",
         }
 
+    # --------------------------- conversations ---------------------------
+
+    def create_conversation(self, title: str = "گفتگوی جدید") -> dict[str, Any]:
+        conversation_id = new_id("cnv_")
+        timestamp = now_iso()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (conversation_id, title.strip() or "گفتگوی جدید", timestamp, timestamp),
+            )
+            self._conn.commit()
+        return self.get_conversation(conversation_id)
+
+    def get_conversation(self, conversation_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+        return _conversation_row(row) if row else None
+
+    def list_conversations(self, query: str = "", limit: int = 40) -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 100)
+        q = query.strip()
+        if q:
+            pattern = f"%{q}%"
+            rows = self._conn.execute(
+                """
+                SELECT c.*, COUNT(m.id) AS message_count,
+                       COALESCE((
+                           SELECT content FROM messages
+                           WHERE conversation_id = c.id
+                           ORDER BY created_at DESC LIMIT 1
+                       ), '') AS preview
+                FROM conversations c
+                LEFT JOIN messages m ON m.conversation_id = c.id
+                WHERE c.title LIKE ? OR EXISTS (
+                    SELECT 1 FROM messages sm
+                    WHERE sm.conversation_id = c.id AND sm.content LIKE ?
+                )
+                GROUP BY c.id
+                ORDER BY c.updated_at DESC
+                LIMIT ?
+                """,
+                (pattern, pattern, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT c.*, COUNT(m.id) AS message_count,
+                       COALESCE((
+                           SELECT content FROM messages
+                           WHERE conversation_id = c.id
+                           ORDER BY created_at DESC LIMIT 1
+                       ), '') AS preview
+                FROM conversations c
+                LEFT JOIN messages m ON m.conversation_id = c.id
+                GROUP BY c.id
+                ORDER BY c.updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [_conversation_row(row) for row in rows]
+
+    def update_conversation(self, conversation_id: str, **fields: Any) -> None:
+        clean = {
+            key: value
+            for key, value in fields.items()
+            if key in {"title", "archived"}
+        }
+        if not clean:
+            return
+        clean["updated_at"] = now_iso()
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE conversations SET {assignments} WHERE id = ?",
+                (*clean.values(), conversation_id),
+            )
+            self._conn.commit()
+
+    def delete_conversation(self, conversation_id: str) -> bool:
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM conversations WHERE id = ?", (conversation_id,)
+            )
+            self._conn.execute(
+                "DELETE FROM messages WHERE conversation_id = ?", (conversation_id,)
+            )
+            self._conn.commit()
+        return cursor.rowcount > 0
+
+    def add_message(
+        self,
+        conversation_id: str,
+        role: str,
+        content: str,
+        *,
+        task_id: str = "",
+        provider: str = "",
+        model: str = "",
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        message_id = new_id("msg_")
+        timestamp = now_iso()
+        clean_content = content.strip()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO messages
+                    (id, conversation_id, role, content, task_id, provider, model, meta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    message_id,
+                    conversation_id,
+                    role,
+                    clean_content,
+                    task_id,
+                    provider,
+                    model,
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    timestamp,
+                ),
+            )
+            conversation = self._conn.execute(
+                "SELECT title FROM conversations WHERE id = ?", (conversation_id,)
+            ).fetchone()
+            title = str(conversation["title"]) if conversation else ""
+            if role == "user" and title in {"", "گفتگوی جدید"}:
+                title = clean_content.replace("\n", " ")[:64] or "گفتگوی جدید"
+                self._conn.execute(
+                    "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+                    (title, timestamp, conversation_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                    (timestamp, conversation_id),
+                )
+            self._conn.commit()
+        return self.get_message(message_id)
+
+    def get_message(self, message_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM messages WHERE id = ?", (message_id,)
+        ).fetchone()
+        return _message_row(row) if row else None
+
+    def list_messages(self, conversation_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 500)
+        rows = self._conn.execute(
+            "SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT ?",
+            (conversation_id, limit),
+        ).fetchall()
+        return [_message_row(row) for row in rows]
+
+    def delete_message(self, message_id: str) -> bool:
+        with self._lock:
+            cursor = self._conn.execute("DELETE FROM messages WHERE id = ?", (message_id,))
+            self._conn.commit()
+        return cursor.rowcount > 0
+
+    def add_task_reply(self, task_id: str, content: str, *, failed: bool = False) -> dict[str, Any] | None:
+        if not task_id or not content.strip():
+            return None
+        existing = self._conn.execute(
+            "SELECT id FROM messages WHERE task_id = ? AND role = 'assistant' LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        if existing:
+            return None
+        user_row = self._conn.execute(
+            "SELECT conversation_id FROM messages WHERE task_id = ? AND role = 'user' "
+            "ORDER BY created_at ASC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        if not user_row:
+            return None
+        return self.add_message(
+            str(user_row["conversation_id"]),
+            "assistant",
+            content,
+            task_id=task_id,
+            meta={"task_failed": failed},
+        )
+
+    def count_conversations(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) AS total FROM conversations").fetchone()
+        return int(row["total"]) if row else 0
+
     def mark_interrupted_tasks(self) -> int:
         with self._lock:
             cursor = self._conn.execute(
@@ -656,6 +871,33 @@ class Store:
             )
             self._conn.commit()
         return cursor.rowcount
+
+
+def _conversation_row(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "archived": bool(row["archived"]),
+        "message_count": int(row["message_count"]) if "message_count" in keys and row["message_count"] is not None else 0,
+        "preview": (row["preview"] or "") if "preview" in keys else "",
+    }
+
+
+def _message_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "conversation_id": row["conversation_id"],
+        "role": row["role"],
+        "content": row["content"] or "",
+        "task_id": row["task_id"] or "",
+        "provider": row["provider"] or "",
+        "model": row["model"] or "",
+        "meta": _load_json(row["meta_json"] or "{}", {}),
+        "created_at": row["created_at"],
+    }
 
 
 def _task_row(row: sqlite3.Row, brief: bool = False) -> dict[str, Any]:

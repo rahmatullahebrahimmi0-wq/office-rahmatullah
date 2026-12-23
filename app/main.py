@@ -3,14 +3,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Literal
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -26,7 +27,7 @@ from .orchestrator import EventBus, Orchestrator
 from .scheduler import ScheduleError, Scheduler, normalize_networks
 from .store import Store
 from .tools import TOOL_SPECS, tools_public
-from .utils import now_iso
+from .utils import new_id, now_iso
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,7 +36,7 @@ logging.basicConfig(
 logger = logging.getLogger("office")
 
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "1.3.0"
+APP_VERSION = "2.0.0"
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
@@ -54,6 +55,32 @@ class TaskCreate(BaseModel):
 class InstantChat(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     history: list[dict[str, str]] = []
+
+
+class LoginRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=512)
+
+
+class ConversationCreate(BaseModel):
+    title: str = Field(default="گفتگوی جدید", max_length=120)
+
+
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
+class MessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=8000)
+    mode: Literal["instant", "task"] = "instant"
+    attachments: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
+
+    @field_validator("content")
+    @classmethod
+    def _clean_message(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("متن پیام خالی است.")
+        return cleaned
 
 
 class ScheduleCreate(BaseModel):
@@ -203,6 +230,37 @@ def create_app(
     )
 
     @app.middleware("http")
+    async def security_headers(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "microphone=(self), camera=(), geolocation=()")
+        return response
+
+    @app.middleware("http")
+    async def access_guard(request: Request, call_next: Any) -> Any:
+        required = resolved_settings.office_access_token
+        path = request.url.path
+        public = (
+            path == "/"
+            or path.startswith("/static/")
+            or path in {"/manifest.webmanifest", "/sw.js", "/api/health", "/api/auth/login", "/api/auth/me", "/api/auth/logout"}
+        )
+        if required and not public:
+            supplied = ""
+            auth_header = request.headers.get("authorization", "")
+            if auth_header.lower().startswith("bearer "):
+                supplied = auth_header[7:].strip()
+            supplied = supplied or request.cookies.get("office_token", "")
+            if not supplied or not secrets.compare_digest(supplied, required):
+                return JSONResponse(
+                    {"detail": "برای دسترسی به دفتر، رمز ورود لازم است.", "auth_required": True},
+                    status_code=401,
+                )
+        return await call_next(request)
+
+    @app.middleware("http")
     async def capture_system_errors(request: Request, call_next: Any) -> Any:
         try:
             return await call_next(request)
@@ -233,6 +291,54 @@ def create_app(
     @app.get("/", include_in_schema=False)
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def manifest() -> FileResponse:
+        return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def service_worker() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "sw.js",
+            media_type="application/javascript",
+            headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+        )
+
+    @app.get("/api/auth/me")
+    async def auth_me(request: Request) -> dict[str, Any]:
+        required = bool(resolved_settings.office_access_token)
+        supplied = ""
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            supplied = auth_header[7:].strip()
+        supplied = supplied or request.cookies.get("office_token", "")
+        authenticated = bool(supplied and required and secrets.compare_digest(supplied, required)) if required else True
+        return {"required": required, "authenticated": authenticated}
+
+    @app.post("/api/auth/login")
+    async def auth_login(payload: LoginRequest, request: Request) -> Response:
+        required = resolved_settings.office_access_token
+        if not required:
+            return JSONResponse({"authenticated": True, "required": False})
+        if not secrets.compare_digest(payload.token, required):
+            raise HTTPException(status_code=401, detail="رمز ورود نادرست است.")
+        response = JSONResponse({"authenticated": True, "required": True})
+        response.set_cookie(
+            "office_token",
+            required,
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+            max_age=60 * 60 * 24 * 30,
+            path="/",
+        )
+        return response
+
+    @app.post("/api/auth/logout")
+    async def auth_logout() -> Response:
+        response = JSONResponse({"authenticated": False})
+        response.delete_cookie("office_token", path="/")
+        return response
 
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, Any]:
@@ -331,6 +437,281 @@ def create_app(
             "tasks": request.app.state.store.count_tasks(),
         }
 
+    @app.get("/api/conversations")
+    async def list_conversations(request: Request, q: str = "", limit: int = 40) -> dict[str, Any]:
+        conversations = request.app.state.store.list_conversations(q, limit=limit)
+        return {
+            "conversations": conversations,
+            "total": request.app.state.store.count_conversations(),
+        }
+
+    @app.post("/api/conversations", status_code=201)
+    async def create_conversation(payload: ConversationCreate, request: Request) -> dict[str, Any]:
+        conversation = request.app.state.store.create_conversation(payload.title)
+        return {"conversation": conversation}
+
+    @app.get("/api/conversations/{conversation_id}")
+    async def get_conversation(conversation_id: str, request: Request) -> dict[str, Any]:
+        conversation = request.app.state.store.get_conversation(conversation_id)
+        if not conversation:
+            raise HTTPException(status_code=404, detail="این گفتگو پیدا نشد.")
+        messages = request.app.state.store.list_messages(conversation_id)
+        return {"conversation": conversation, "messages": messages}
+
+    @app.patch("/api/conversations/{conversation_id}")
+    async def rename_conversation(
+        conversation_id: str, payload: ConversationUpdate, request: Request
+    ) -> dict[str, Any]:
+        conversation = request.app.state.store.get_conversation(conversation_id)
+        if not conversation:
+            raise HTTPException(status_code=404, detail="این گفتگو پیدا نشد.")
+        request.app.state.store.update_conversation(conversation_id, title=payload.title.strip())
+        return {"conversation": request.app.state.store.get_conversation(conversation_id)}
+
+    @app.delete("/api/conversations/{conversation_id}")
+    async def delete_conversation(conversation_id: str, request: Request) -> dict[str, Any]:
+        deleted = request.app.state.store.delete_conversation(conversation_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="این گفتگو پیدا نشد.")
+        return {"deleted": True}
+
+    @app.delete("/api/conversations/{conversation_id}/messages/{message_id}")
+    async def delete_conversation_message(
+        conversation_id: str, message_id: str, request: Request
+    ) -> dict[str, Any]:
+        message = request.app.state.store.get_message(message_id)
+        if not message or message["conversation_id"] != conversation_id:
+            raise HTTPException(status_code=404, detail="این پیام پیدا نشد.")
+        return {"deleted": request.app.state.store.delete_message(message_id)}
+
+    @app.post("/api/uploads", status_code=201)
+    async def upload_attachment(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="فایل خالی است.")
+        if len(raw) > 20 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="حجم فایل بیش از ۲۰ مگابایت است.")
+        original = Path(file.filename or "attachment").name
+        safe = "".join(ch for ch in original if ch.isalnum() or ch in "._- ").strip()
+        safe = safe[:100] or "attachment"
+        allowed_extensions = {
+            ".png", ".jpg", ".jpeg", ".webp", ".gif",
+            ".pdf", ".txt", ".md", ".csv", ".json",
+            ".doc", ".docx", ".xls", ".xlsx",
+        }
+        if Path(safe).suffix.lower() not in allowed_extensions:
+            raise HTTPException(
+                status_code=400,
+                detail="این نوع فایل مجاز نیست. تصویر، PDF، متن، CSV، JSON یا سند آفیس بفرستید.",
+            )
+        attachment_id = new_id("att_")
+        target_dir = request.app.state.settings.workspace_dir / "uploads"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{attachment_id}_{safe}"
+        target.write_bytes(raw)
+        return {
+            "id": attachment_id,
+            "name": original,
+            "size": len(raw),
+            "content_type": file.content_type or "application/octet-stream",
+            "url": f"/files/uploads/{target.name}",
+        }
+
+    @app.post("/api/conversations/{conversation_id}/messages")
+    async def conversation_message(
+        conversation_id: str, payload: MessageCreate, request: Request
+    ) -> dict[str, Any]:
+        store = request.app.state.store
+        conversation = store.get_conversation(conversation_id)
+        if not conversation:
+            raise HTTPException(status_code=404, detail="این گفتگو پیدا نشد.")
+        attachments = [
+            {
+                "id": str(item.get("id") or ""),
+                "name": str(item.get("name") or "فایل")[:160],
+                "url": str(item.get("url") or ""),
+                "content_type": str(item.get("content_type") or "")[:120],
+                "size": int(item.get("size") or 0),
+            }
+            for item in payload.attachments
+            if isinstance(item, dict) and item.get("url")
+        ][:8]
+
+        if payload.mode == "task":
+            prompt = payload.content
+            if attachments:
+                names = "، ".join(item["name"] for item in attachments)
+                prompt = f"{prompt}\n\nپیوست‌های همراه: {names}"
+            task = store.create_task(prompt)
+            user_message = store.add_message(
+                conversation_id,
+                "user",
+                payload.content,
+                task_id=task["id"],
+                meta={"attachments": attachments, "mode": "task"},
+            )
+            request.app.state.orchestrator.launch(task["id"])
+            return {"message": user_message, "task_id": task["id"], "task": task}
+
+        user_message = store.add_message(
+            conversation_id,
+            "user",
+            payload.content,
+            meta={"attachments": attachments, "mode": "instant"},
+        )
+        history = store.list_messages(conversation_id, limit=24)
+        messages: list[dict[str, str]] = [
+            {
+                "role": "system",
+                "content": (
+                    f"{MANAGER.prompt}\n\n"
+                    "تو مدیر دفتر در یک اپلیکیشن موبایل هستی. فارسی روان و دقیق پاسخ بده. "
+                    "اگر کاربر کار بزرگ خواست، بگو آن را به کارمندان می‌سپاری و از ساختن موفقیت جعلی خودداری کن."
+                ),
+            }
+        ]
+        for item in history[-14:]:
+            if item["role"] in {"user", "assistant"} and item["content"]:
+                messages.append({"role": item["role"], "content": item["content"][:4000]})
+        if attachments:
+            names = "، ".join(item["name"] for item in attachments)
+            messages.append(
+                {"role": "system", "content": f"پیوست‌های این پیام: {names}. به آن‌ها اشاره کن."}
+            )
+
+        started = time.perf_counter()
+        try:
+            reply = await request.app.state.llm.complete(messages, temperature=0.5, max_tokens=1600)
+        except LLMError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        assistant = store.add_message(
+            conversation_id,
+            "assistant",
+            reply.text,
+            provider=reply.provider,
+            model=reply.model,
+            meta={"latency_ms": reply.latency_ms, "attachments": []},
+        )
+        return {
+            "message": user_message,
+            "reply": assistant,
+            "provider": reply.provider,
+            "model": reply.model,
+            "latency_ms": reply.latency_ms,
+            "roundtrip_ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    @app.post("/api/conversations/{conversation_id}/stream")
+    async def stream_conversation_message(
+        conversation_id: str, payload: MessageCreate, request: Request
+    ) -> StreamingResponse:
+        store = request.app.state.store
+        conversation = store.get_conversation(conversation_id)
+        if not conversation:
+            raise HTTPException(status_code=404, detail="این گفتگو پیدا نشد.")
+        if payload.mode == "task":
+            raise HTTPException(status_code=400, detail="حالت کار کامل از مسیر عادی پیام استفاده می‌کند.")
+        attachments = [
+            {
+                "id": str(item.get("id") or ""),
+                "name": str(item.get("name") or "فایل")[:160],
+                "url": str(item.get("url") or ""),
+                "content_type": str(item.get("content_type") or "")[:120],
+                "size": int(item.get("size") or 0),
+            }
+            for item in payload.attachments
+            if isinstance(item, dict) and item.get("url")
+        ][:8]
+        user_message = store.add_message(
+            conversation_id,
+            "user",
+            payload.content,
+            meta={"attachments": attachments, "mode": "stream"},
+        )
+        history = store.list_messages(conversation_id, limit=24)
+        messages: list[dict[str, str]] = [
+            {
+                "role": "system",
+                "content": (
+                    f"{MANAGER.prompt}\n\n"
+                    "تو مدیر دفتر در یک اپلیکیشن موبایل هستی. فارسی روان و دقیق پاسخ بده. "
+                    "اگر کاربر کار بزرگ خواست، بگو آن را به کارمندان می‌سپاری و از ساختن موفقیت جعلی خودداری کن."
+                ),
+            }
+        ]
+        for item in history[-14:]:
+            if item["role"] in {"user", "assistant"} and item["content"]:
+                messages.append({"role": item["role"], "content": item["content"][:4000]})
+        if attachments:
+            names = "، ".join(item["name"] for item in attachments)
+            messages.append({"role": "system", "content": f"پیوست‌های این پیام: {names}."})
+
+        async def event_stream() -> AsyncIterator[str]:
+            def frame(data: dict[str, Any]) -> str:
+                return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+            yield frame({"type": "meta", "user_message_id": user_message["id"], "conversation_id": conversation_id})
+            partial = ""
+            try:
+                async for token in request.app.state.llm.stream(messages, temperature=0.5, max_tokens=1600):
+                    if await request.is_disconnected():
+                        break
+                    partial += token
+                    yield frame({"type": "delta", "text": token})
+            except asyncio.CancelledError:
+                if partial.strip():
+                    store.add_message(
+                        conversation_id,
+                        "assistant",
+                        partial,
+                        meta={"incomplete": True, "streamed": True},
+                    )
+                raise
+            except LLMError as exc:
+                if not partial.strip():
+                    try:
+                        fallback = await request.app.state.llm.complete(
+                            messages, temperature=0.5, max_tokens=1600
+                        )
+                        partial = fallback.text
+                        yield frame({"type": "delta", "text": partial})
+                    except LLMError:
+                        yield frame({"type": "error", "message": str(exc)})
+                        return
+                else:
+                    yield frame({"type": "error", "message": str(exc)})
+                    return
+            except Exception as exc:  # noqa: BLE001 - stream must report, not crash silently
+                logger.exception("Streaming chat failed")
+                yield frame({"type": "error", "message": str(exc)[:300]})
+                return
+            if not partial.strip():
+                yield frame({"type": "error", "message": "پاسخ خالی از سرویس هوش مصنوعی دریافت شد."})
+                return
+            used = getattr(request.app.state.llm, "last_used", None) or ("", "")
+            assistant = store.add_message(
+                conversation_id,
+                "assistant",
+                partial,
+                provider=used[0],
+                model=used[1],
+                meta={"streamed": True},
+            )
+            yield frame(
+                {
+                    "type": "done",
+                    "message": assistant,
+                    "provider": used[0],
+                    "model": used[1],
+                }
+            )
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @app.post("/api/chat/instant")
     async def instant_chat(payload: InstantChat, request: Request) -> dict[str, Any]:
         settings = request.app.state.settings
@@ -398,6 +779,65 @@ def create_app(
     @app.get("/api/mobile/devices")
     async def mobile_devices(request: Request) -> dict[str, Any]:
         return {"status": await request.app.state.mobile.status(force=True)}
+
+    @app.get("/api/analytics")
+    async def analytics(request: Request, days: int = 7) -> dict[str, Any]:
+        store = request.app.state.store
+        stats = store.stats(days)
+        stats["conversations"] = store.count_conversations()
+        stats["agents"] = employees_public()
+        return stats
+
+    @app.get("/api/calendar")
+    async def calendar(request: Request, limit: int = 50) -> dict[str, Any]:
+        store = request.app.state.store
+        schedules = store.list_schedules()
+        tasks = store.list_tasks(limit=limit)
+        events = []
+        for schedule in schedules:
+            events.append(
+                {
+                    "type": "schedule",
+                    "id": schedule["id"],
+                    "title": schedule["name"],
+                    "at": schedule.get("next_run_at", ""),
+                    "enabled": schedule["enabled"],
+                    "networks": schedule.get("networks", []),
+                }
+            )
+        for task in tasks:
+            events.append(
+                {
+                    "type": "task",
+                    "id": task["id"],
+                    "title": task["prompt"][:90],
+                    "at": task.get("created_at", ""),
+                    "status": task["status"],
+                }
+            )
+        events.sort(key=lambda item: item.get("at", ""), reverse=True)
+        return {"events": events[:limit], "schedules": schedules, "tasks": tasks}
+
+    @app.get("/api/projects")
+    async def projects(request: Request, limit: int = 30) -> dict[str, Any]:
+        store = request.app.state.store
+        items = []
+        for task in store.list_tasks(limit=limit):
+            steps = store.list_steps(task["id"])
+            done = sum(1 for step in steps if step["status"] == "completed")
+            items.append(
+                {
+                    "id": task["id"],
+                    "title": task["prompt"][:110],
+                    "status": task["status"],
+                    "created_at": task["created_at"],
+                    "summary": task.get("summary", ""),
+                    "progress": round(done / len(steps) * 100) if steps else (100 if task["status"] == "completed" else 0),
+                    "steps_total": len(steps),
+                    "steps_done": done,
+                }
+            )
+        return {"projects": items}
 
     @app.get("/api/tasks")
     async def list_tasks(request: Request, limit: int = 20) -> dict[str, Any]:

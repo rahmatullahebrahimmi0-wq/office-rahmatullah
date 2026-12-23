@@ -78,6 +78,7 @@ class Settings:
     composio_user_id: str = ""
     github_token: str = ""
     github_owner: str = ""
+    office_access_token: str = ""
     bamyan_api_url: str = "https://bamyancinema.onrender.com"
     bamyan_api_key: str = ""
     bamyan_timeout: float = 90.0
@@ -152,6 +153,7 @@ class Settings:
             composio_user_id=_env("COMPOSIO_USER_ID"),
             github_token=_env("GITHUB_TOKEN"),
             github_owner=_env("GITHUB_OWNER"),
+            office_access_token=_env("OFFICE_ACCESS_TOKEN"),
             bamyan_api_url=_env(
                 "BAMYAN_API_URL", "https://bamyancinema.onrender.com"
             ).rstrip("/"),
