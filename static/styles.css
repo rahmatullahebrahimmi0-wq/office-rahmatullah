@@ -592,6 +592,7 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
 .employee-metrics span { color: var(--muted-2); font-size: 9px; }
 .status-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 99px; font-size: 9.5px; font-weight: 700; border: 1px solid transparent; }
 .status-idle { color: var(--muted); background: rgba(255, 255, 255, 0.04); border-color: var(--line-soft); }
+.status-active { color: var(--good); background: var(--good-soft); border-color: rgba(69, 214, 160, 0.25); }
 .status-working, .status-planning { color: var(--gold-bright); background: var(--gold-soft); border-color: var(--gold-line); }
 .status-done { color: var(--good); background: var(--good-soft); border-color: rgba(69, 214, 160, 0.25); }
 .status-error { color: var(--bad); background: var(--bad-soft); border-color: rgba(255, 113, 134, 0.25); }

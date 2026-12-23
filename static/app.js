@@ -135,7 +135,7 @@
   ];
 
   const EMPLOYEE_STATUS = {
-    idle: { label: "آماده", cls: "idle" },
+    idle: { label: "فعال", cls: "active" },
     planning: { label: "در حال برنامه‌ریزی", cls: "planning" },
     working: { label: "در حال کار", cls: "working" },
     done: { label: "انجام شد", cls: "done" },
