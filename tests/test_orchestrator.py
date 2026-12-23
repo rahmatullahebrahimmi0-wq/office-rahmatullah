@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from app.composio_client import ComposioError
+from app.images import ImageStudio
 from app.orchestrator import EventBus, Orchestrator
 from app.store import Store
 from tests.conftest import bing_html
@@ -206,3 +207,45 @@ async def test_tool_failure_is_reported_but_task_completes(settings, tmp_path):
     assert "متصل نیست" in steps[0]["tool_summary"]
     assert tool_events[0]["data"]["ok"] is False
     assert task["final_answer"] == "نتیجه با محدودیت."
+
+
+@pytest.mark.asyncio
+async def test_final_answer_gets_canonical_file_links(settings, tmp_path):
+    plan = _plan(
+        [
+            {
+                "agent": "writer",
+                "title": "ساخت تصویر",
+                "instruction": "تصویر قلم طلایی را بساز",
+                "tool": "generate_image",
+                "tool_input": {"prompt": "gold pen", "size": "512x512"},
+            }
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, content=b"\xff\xd8\xff\xe0fake-jpeg", headers={"content-type": "image/jpeg"}
+        )
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    store = Store(tmp_path / "office.db")
+    llm = ScriptedLLM([plan, "گزارش تصویر.", "تصویر در /files/tsk_madeup/pen.jpg ذخیره شد."])
+    orch = Orchestrator(
+        settings=settings,
+        store=store,
+        llm=llm,
+        composio=FakeComposio(),
+        bus=EventBus(),
+        http=http,
+        images=ImageStudio(settings, client=http),
+    )
+
+    task_id, _events = await _run(orch, "یک تصویر بساز")
+
+    task = orch.store.get_task(task_id)
+    steps = orch.store.list_steps(task_id)
+    real_url = steps[0]["tool_detail"].split("](")[-1].rstrip(")")
+    assert f"({real_url})" in task["final_answer"]
+    assert "### فایل‌های تولیدشده" in task["final_answer"]
+    assert f"/files/{task_id}/" in real_url
