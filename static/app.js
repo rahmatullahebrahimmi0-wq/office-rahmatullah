@@ -89,6 +89,21 @@
     execSummary: $("#execSummary"),
     bamyanSummary: $("#bamyanSummary"),
     schedulerSummary: $("#schedulerSummary"),
+    healingRefresh: $("#healingRefresh"),
+    healingCheck: $("#healingCheck"),
+    healingHeadline: $("#healingHeadline"),
+    healingSummaryText: $("#healingSummaryText"),
+    healingStatusPill: $("#healingStatusPill"),
+    healingLastCheck: $("#healingLastCheck"),
+    healingKpis: $("#healingKpis"),
+    healingIssues: $("#healingIssues"),
+    healingIssueCount: $("#healingIssueCount"),
+    healingEngineer: $("#healingEngineer"),
+    healingGuardrails: $("#healingGuardrails"),
+    healingDetail: $("#healingDetail"),
+    healingDetailBadge: $("#healingDetailBadge"),
+    settingsHealCheck: $("#settingsHealCheck"),
+    settingsHealingState: $("#settingsHealingState"),
     toasts: $("#toasts"),
   };
 
@@ -104,6 +119,8 @@
     schedules: [],
     scheduler: null,
     cinemaStatus: null,
+    healing: null,
+    selectedHealingId: "",
     taskId: null,
     task: null,
     plan: null,
@@ -156,6 +173,22 @@
     running: { label: "در حال کار", cls: "working" },
     completed: { label: "انجام شد", cls: "done" },
     failed: { label: "خطا", cls: "error" },
+  };
+
+  const HEAL_STATUS = {
+    recorded: { label: "ثبت شد", cls: "recorded" },
+    queued: { label: "در نوبت", cls: "queued" },
+    analyzing: { label: "در حال تحلیل", cls: "analyzing" },
+    patching: { label: "در حال اصلاح کد", cls: "patching" },
+    testing: { label: "در حال اجرای تست", cls: "testing" },
+    pushing: { label: "در حال انتشار", cls: "pushing" },
+    healed: { label: "ترمیم و منتشر شد", cls: "healed" },
+    healthy: { label: "سالم", cls: "healthy" },
+    failed: { label: "ناموفق", cls: "failed" },
+    skipped: { label: "رد شد", cls: "skipped" },
+    tested: { label: "تست‌شده", cls: "tested" },
+    external: { label: "خطای بیرونی", cls: "external" },
+    reported: { label: "گزارش شد", cls: "reported" },
   };
 
   const DAY_LABELS = {
@@ -490,7 +523,7 @@
   }
 
   function setView(name, { updateHash = true } = {}) {
-    const allowed = ["home", "chat", "employees", "cinema", "scheduler", "stats", "settings"];
+    const allowed = ["home", "chat", "employees", "cinema", "scheduler", "stats", "healing", "settings"];
     const target = allowed.includes(name) ? name : "home";
     state.view = target;
     $$(".view").forEach((view) => view.classList.toggle("is-active", view.dataset.view === target));
@@ -510,6 +543,7 @@
       renderEmployeeTable();
     }
     if (target === "cinema") loadCinema();
+    if (target === "healing") loadHealing();
     if (target === "settings") loadStatus();
     if (target === "chat") window.setTimeout(() => els.chatPrompt.focus(), 180);
   }
@@ -527,6 +561,7 @@
       loadStats(),
       loadHistory(),
       loadSchedules(),
+      loadHealing(),
     ]);
     if (results.every((item) => item.status === "rejected")) {
       toast("اتصال به سرور دفتر برقرار نشد. صفحه را دوباره بارگذاری کنید.", "error", 8000);
@@ -534,6 +569,7 @@
     window.setInterval(loadSchedules, 30000);
     window.setInterval(loadStatus, 60000);
     window.setInterval(loadStats, 45000);
+    window.setInterval(loadHealing, 30000);
     window.addEventListener("hashchange", () => {
       const next = window.location.hash.replace("#", "") || "home";
       if (next !== state.view) setView(next, { updateHash: false });
@@ -571,6 +607,24 @@
       if (task) {
         setView("chat");
         resumeTask(task.dataset.taskId);
+        return;
+      }
+      const healRepair = event.target.closest("[data-heal-repair]");
+      if (healRepair && !healRepair.disabled) {
+        repairHealing(healRepair.dataset.healRepair, healRepair);
+        return;
+      }
+      const healCheck = event.target.closest("[data-heal-check]");
+      if (healCheck && !healCheck.disabled) {
+        runHealingCheck(healCheck);
+        return;
+      }
+      const healSelect = event.target.closest("[data-heal-select]");
+      if (healSelect) {
+        state.selectedHealingId = healSelect.dataset.healSelect || "";
+        const issue = (state.healing?.issues || []).find((item) => item.id === state.selectedHealingId);
+        renderHealingDetail(issue || null);
+        if (els.healingDetail) els.healingDetail.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     });
 
@@ -646,6 +700,9 @@
     els.statsRefresh.addEventListener("click", loadStats);
     els.settingsRefresh.addEventListener("click", loadStatus);
     els.cinemaRefresh.addEventListener("click", loadCinema);
+    if (els.healingRefresh) els.healingRefresh.addEventListener("click", loadHealing);
+    if (els.healingCheck) els.healingCheck.addEventListener("click", () => runHealingCheck(els.healingCheck));
+    if (els.settingsHealCheck) els.settingsHealCheck.addEventListener("click", () => runHealingCheck(els.settingsHealCheck));
 
     els.cinemaForm.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -699,6 +756,219 @@
     renderEmployeeGrid();
     renderEmployeeTable();
     renderEmployeeChart();
+  }
+
+  function renderHealing(data) {
+    if (!data) return;
+    const status = data.status || state.status?.healing || {};
+    const summary = data.summary || status.summary || {};
+    const issues = Array.isArray(data.issues) ? data.issues : [];
+    const open = Number(summary.open || 0);
+    const total = Number(summary.total || issues.length || 0);
+    const healed = Number(summary.healed || 0);
+    const pushed = Number(summary.pushed || 0);
+    const failed = Number(summary.failed || 0);
+
+    if (els.healingHeadline) {
+      els.healingHeadline.textContent = status.running
+        ? "مهندس خودکار در حال بررسی است"
+        : open
+          ? `${toFa(open)} پروندهٔ باز نیازمند توجه`
+          : "سیستم سالم و آمادهٔ کار است";
+    }
+    if (els.healingSummaryText) {
+      els.healingSummaryText.textContent = status.enabled
+        ? "نگهبان فعال است؛ خطاهای سیستمی ثبت می‌شوند و اصلاح فقط پس از سبز شدن pytest منتشر می‌شود."
+        : "نگهبان خاموش است؛ برای فعال‌سازی OFFICE_SELF_HEAL_ENABLED را روشن کنید.";
+    }
+    if (els.healingStatusPill) {
+      const cls = status.enabled ? "status-active" : "status-error";
+      els.healingStatusPill.className = `status-pill ${cls}`;
+      els.healingStatusPill.textContent = status.running
+        ? "در حال خودترمیمی"
+        : status.enabled
+          ? "نگهبان فعال"
+          : "نگهبان خاموش";
+    }
+    if (els.healingLastCheck) {
+      const last = status.last_check_at || summary.last_issue_at;
+      els.healingLastCheck.textContent = last ? `آخرین فعالیت: ${fmtDate(last)}` : "هنوز بررسی‌ای انجام نشده است.";
+    }
+
+    if (els.healingKpis) {
+      const kpis = [
+        { label: "کل پرونده‌ها", value: total, hint: "خطا و بررسی" },
+        { label: "پرونده‌های باز", value: open, hint: "نیازمند توجه" },
+        { label: "ترمیم/سالم", value: healed, hint: "بدون تغییر یا اصلاح‌شده" },
+        { label: "منتشرشده", value: pushed, hint: "push موفق به GitHub" },
+        { label: "ناموفق", value: failed, hint: "نیازمند بررسی دستی" },
+      ];
+      els.healingKpis.innerHTML = kpis
+        .map(
+          (item) => `<article class="healing-kpi"><span>${escapeHtml(item.label)}</span><strong>${toFa(item.value)}</strong><small>${escapeHtml(item.hint)}</small></article>`
+        )
+        .join("");
+    }
+
+    if (els.healingIssueCount) {
+      els.healingIssueCount.textContent = `${toFa(issues.length)} گزارش`;
+    }
+    if (els.healingIssues) {
+      if (!issues.length) {
+        els.healingIssues.innerHTML = '<div class="healing-empty">هنوز خطای سیستمی ثبت نشده است. با دکمهٔ بالا یک بررسی کامل شروع کنید.</div>';
+      } else {
+        els.healingIssues.innerHTML = issues.map(renderHealingIssue).join("");
+      }
+    }
+
+    if (els.healingEngineer) {
+      const engineer = status.engineer || {};
+      const repo = status.repo || {};
+      els.healingEngineer.innerHTML = `
+        <div class="healing-engineer">
+          ${engineerRow("کارمند مسئول", escapeHtml(engineer.agent_name || "برنامه‌نویس و عیب‌یاب"))}
+          ${engineerRow("Groq", engineer.groq_configured ? "کلید فعال" : "کلید تنظیم نشده", engineer.groq_configured ? "good" : "warn")}
+          ${engineerRow("OpenRouter", engineer.openrouter_configured ? "کلید فعال" : "کلید تنظیم نشده", engineer.openrouter_configured ? "good" : "warn")}
+          ${engineerRow("ترتیب مدل‌ها", "Groq → OpenRouter → Pollinations")}
+          ${engineerRow("مخزن", `${escapeHtml(repo.remote || "origin")}/${escapeHtml(repo.branch || "main")}`)}
+          ${engineerRow("انتشار خودکار", status.auto_push ? "فعال" : "خاموش", status.auto_push ? "good" : "warn")}
+          ${engineerRow("به‌روزرسانی سرور", status.auto_restart ? "execv خودکار" : status.auto_reload ? "reload خودکار" : "دستی", status.auto_restart || status.auto_reload ? "good" : "warn")}
+          ${engineerRow("محیط ایزوله", repo.is_git ? "آماده" : "مخزن گیت پیدا نشد", repo.is_git ? "good" : "warn")}
+        </div>`;
+    }
+    if (els.healingGuardrails) {
+      const guardrails = status.guardrails || [
+        "فقط فایل‌های app/ و static/ قابل تغییر هستند",
+        "تغییر tests برای جلوگیری از تضعیف آزمون‌ها ممنوع است",
+        "هیچ تغییری بدون سبز شدن کامل pytest منتشر نمی‌شود",
+      ];
+      els.healingGuardrails.innerHTML = guardrails.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+    }
+    if (els.healingDetail) {
+      const selected = issues.find((item) => item.id === state.selectedHealingId) || issues[0] || null;
+      renderHealingDetail(selected);
+    }
+    if (els.settingsHealingState) {
+      els.settingsHealingState.textContent = status.running
+        ? "مهندس خودکار در حال کار است…"
+        : open
+          ? `${toFa(open)} پروندهٔ باز · ${toFa(pushed)} انتشار موفق`
+          : "همه‌چیز سالم است · آمادهٔ بررسی";
+    }
+  }
+
+  function engineerRow(label, value, tone = "") {
+    return `<div class="healing-engineer-row"><span>${escapeHtml(label)}</span><strong class="${tone}">${value}</strong></div>`;
+  }
+
+  function renderHealingIssue(issue) {
+    const status = HEAL_STATUS[issue.status] || HEAL_STATUS.recorded;
+    const canRepair = !["healed", "healthy", "skipped", "external", "reported", "tested"].includes(issue.status);
+    const tests = issue.tests_ok === true ? "تست سبز" : issue.tests_ok === false ? "تست ناموفق" : "تست نشده";
+    return `
+      <article class="healing-issue">
+        <div class="healing-issue-head">
+          <div class="healing-issue-title">
+            <strong>${escapeHtml(issue.title || "پروندهٔ خودترمیمی")}</strong>
+            <span>${escapeHtml(issue.kind || "system")} · ${fmtDate(issue.created_at)}${issue.attempts ? ` · تلاش ${toFa(issue.attempts)}` : ""}</span>
+          </div>
+          <span class="heal-status heal-status-${escapeAttr(status.cls)}">${escapeHtml(status.label)}</span>
+        </div>
+        ${issue.error ? `<p class="healing-issue-error">${escapeHtml(truncate(issue.error, 260))}</p>` : ""}
+        ${issue.analysis ? `<p class="healing-issue-analysis"><strong>تحلیل:</strong> ${escapeHtml(truncate(issue.analysis, 220))}</p>` : ""}
+        <div class="healing-issue-meta">
+          <span class="healing-chip ${issue.tests_ok === true ? "good" : issue.tests_ok === false ? "bad" : ""}">${tests}</span>
+          ${issue.pushed ? '<span class="healing-chip good">push موفق</span>' : ""}
+          ${issue.commit_sha ? `<span class="healing-chip">${escapeHtml(issue.commit_sha.slice(0, 8))}</span>` : ""}
+          ${issue.duration_ms ? `<span class="healing-chip">${fmtDuration(issue.duration_ms)}</span>` : ""}
+        </div>
+        <div class="healing-issue-actions">
+          ${canRepair ? `<button type="button" data-heal-repair="${escapeAttr(issue.id)}">ارسال به مهندس</button>` : ""}
+          <button type="button" data-heal-select="${escapeAttr(issue.id)}">جزئیات</button>
+        </div>
+      </article>`;
+  }
+
+  function renderHealingDetail(issue) {
+    if (!issue) {
+      els.healingDetailBadge.textContent = "—";
+      els.healingDetail.innerHTML = '<p class="muted small">هنوز پرونده‌ای وجود ندارد.</p>';
+      return;
+    }
+    const status = HEAL_STATUS[issue.status] || HEAL_STATUS.recorded;
+    els.healingDetailBadge.textContent = status.label;
+    els.healingDetail.innerHTML = `
+      <div class="healing-detail-grid">
+        <div class="healing-detail-block"><span>پرونده</span><strong>${escapeHtml(issue.id)}</strong></div>
+        <div class="healing-detail-block"><span>وضعیت</span><strong>${escapeHtml(status.label)}</strong></div>
+        <div class="healing-detail-block"><span>آخرین به‌روزرسانی</span><strong>${fmtDate(issue.updated_at)}</strong></div>
+        <div class="healing-detail-block"><span>تست‌ها</span><strong>${issue.tests_ok === true ? "سبز" : issue.tests_ok === false ? "ناموفق" : "اجرا نشده"}</strong></div>
+        <div class="healing-detail-block"><span>کامیت</span><strong>${escapeHtml(issue.commit_sha || "—")}</strong></div>
+        <div class="healing-detail-block"><span>انتشار</span><strong>${issue.pushed ? "به GitHub push شد" : "منتشر نشده"}</strong></div>
+      </div>
+      ${issue.analysis ? `<div class="healing-detail-block"><span>تحلیل مهندس</span><strong>${escapeHtml(issue.analysis)}</strong></div>` : ""}
+      ${issue.report ? `<pre class="healing-pre fa">${escapeHtml(issue.report)}</pre>` : ""}
+      ${issue.test_output ? `<pre class="healing-pre">${escapeHtml(truncate(issue.test_output, 6000))}</pre>` : ""}
+      ${issue.error ? `<pre class="healing-pre fa">${escapeHtml(truncate(issue.error, 5000))}</pre>` : ""}
+    `;
+  }
+
+  async function loadHealing() {
+    try {
+      const data = await api("/api/healing?limit=40", { timeout: 25000 });
+      state.healing = data;
+      renderHealing(data);
+    } catch {
+      if (state.view === "healing") {
+        els.healingHeadline.textContent = "گزارش خودترمیمی در دسترس نیست";
+        els.healingSummaryText.textContent = "اتصال سرور یا پایگاه داده را بررسی کنید.";
+        els.healingIssues.innerHTML = '<div class="healing-empty">گزارش‌ها خوانده نشدند.</div>';
+      }
+    }
+  }
+
+  async function runHealingCheck(button) {
+    if (button.dataset.busy === "1") return;
+    button.dataset.busy = "1";
+    button.disabled = true;
+    const previous = button.innerHTML;
+    button.innerHTML = '<span class="healing-spinner"></span> در حال شروع بررسی…';
+    try {
+      await api("/api/healing/check", {
+        method: "POST",
+        body: { auto_fix: true },
+        timeout: 30000,
+      });
+      toast("بررسی سلامت و خودترمیمی شروع شد؛ نتیجه در همین تب به‌روز می‌شود.", "success", 6000);
+      await loadHealing();
+      window.setTimeout(loadHealing, 2500);
+      window.setTimeout(loadHealing, 7000);
+    } catch (error) {
+      toast(error.message || "شروع بررسی خودترمیمی ممکن نشد.", "error", 7000);
+    } finally {
+      button.disabled = false;
+      button.dataset.busy = "0";
+      button.innerHTML = previous;
+    }
+  }
+
+  async function repairHealing(issueId, button) {
+    if (!issueId) return;
+    button.disabled = true;
+    const previous = button.textContent;
+    button.textContent = "در حال ارسال…";
+    try {
+      await api(`/api/healing/issues/${encodeURIComponent(issueId)}/repair`, {
+        method: "POST",
+        timeout: 30000,
+      });
+      toast("پرونده به مهندس خودکار سپرده شد.", "success", 5000);
+      await loadHealing();
+    } catch (error) {
+      toast(error.message || "ارسال پرونده به مهندس ممکن نشد.", "error", 7000);
+      button.disabled = false;
+      button.textContent = previous;
+    }
   }
 
   async function loadStatus() {
@@ -948,6 +1218,15 @@
       ? `${toFa(status.scheduler.enabled_jobs || 0)} فعال از ${toFa(status.scheduler.jobs || 0)}`
       : "خاموش";
     els.schedulerSummary.className = status.scheduler?.running ? "good" : "warn";
+    if (els.settingsHealingState && status.healing) {
+      const healing = status.healing;
+      const summary = healing.summary || {};
+      els.settingsHealingState.textContent = healing.running
+        ? "مهندس خودکار در حال کار است…"
+        : summary.open
+          ? `${toFa(summary.open)} پروندهٔ باز · ${toFa(summary.pushed || 0)} انتشار موفق`
+          : "همه‌چیز سالم است · آمادهٔ بررسی";
+    }
   }
 
   function renderSettingsError() {

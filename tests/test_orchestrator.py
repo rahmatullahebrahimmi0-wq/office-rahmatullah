@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
 
 from app.composio_client import ComposioError
+from app.healing import SelfHealingManager
 from app.orchestrator import EventBus, Orchestrator
 from app.store import Store
 from tests.conftest import bing_html
@@ -194,6 +196,9 @@ async def test_tool_failure_is_reported_but_task_completes(settings, tmp_path):
     )
     llm = ScriptedLLM([plan, "ایمیل ارسال نشد؛ متن آماده است.", "نتیجه با محدودیت."])
     orch = _orchestrator(settings, tmp_path, llm, composio=composio)
+    orch.healer = SelfHealingManager(
+        settings=settings, store=orch.store, llm=llm, repo_dir=tmp_path
+    )
 
     task_id, events = await _run(orch, "برای مدیر ایمیل بفرست")
 
@@ -206,3 +211,34 @@ async def test_tool_failure_is_reported_but_task_completes(settings, tmp_path):
     assert "متصل نیست" in steps[0]["tool_summary"]
     assert tool_events[0]["data"]["ok"] is False
     assert task["final_answer"] == "نتیجه با محدودیت."
+    issues = orch.store.list_healing_issues()
+    assert len(issues) == 1
+    assert issues[0]["kind"] == "tool"
+    assert issues[0]["status"] == "external"
+    assert issues[0]["task_id"] == task_id
+
+
+@pytest.mark.asyncio
+async def test_unexpected_system_error_is_recorded_for_engineer(settings, tmp_path):
+    llm = ScriptedLLM([])
+    orch = _orchestrator(settings, tmp_path, llm)
+    orch.healer = SelfHealingManager(
+        settings=replace(settings, self_heal_enabled=False),
+        store=orch.store,
+        llm=llm,
+        repo_dir=tmp_path,
+    )
+
+    async def boom(task):
+        raise RuntimeError("خطای عمدی سیستم")
+
+    orch._make_plan = boom
+    task_id, _events = await _run(orch, "یک کار آزمایشی")
+
+    task = orch.store.get_task(task_id)
+    assert task["status"] == "failed"
+    issues = orch.store.list_healing_issues()
+    assert len(issues) == 1
+    assert issues[0]["kind"] == "system"
+    assert "خطای عمدی سیستم" in issues[0]["error"]
+    assert issues[0]["task_id"] == task_id

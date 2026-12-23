@@ -85,6 +85,8 @@
 - زمان‌بند روزانه/هفتگی با اجرای فوری، فعال/غیرفعال‌سازی، حذف و نمایش آخرین اجرا.
 - وضعیت زندهٔ اتصال‌ها و ابزارها در نوار کنار صفحه.
 - ذخیره‌سازی پایدار SQLite و رابط SSE بدون نیاز به دیتابیس جداگانه.
+- **نگهبان و توسعه‌دهندهٔ خودکار:** ثبت خطاهای کارمندان، تولید پچ با Groq/OpenRouter، اجرای pytest در محیط ایزوله و push خودکار فقط پس از سبز شدن تست‌ها.
+- تب مستقل «سلامت» با گزارش زندهٔ پرونده‌ها، وضعیت مهندس و دکمهٔ «بررسی و ارتقای خودکار» (همچنین در تنظیمات).
 
 ---
 
@@ -130,6 +132,8 @@ uvicorn app.main:app --host 0.0.0.0 --port 12000
 | --- | --- | --- |
 | `OPENROUTER_API_KEY` | خالی | اگر تنظیم شود، مدل اصلی OpenRouter می‌شود. |
 | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` | مدل رایگان OpenRouter. |
+| `GROQ_API_KEY` | خالی | کلید Groq برای مهندس خودترمیمی؛ اولویت اول تعمیر. |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | مدل Groq در خودترمیمی. |
 | `POLLINATIONS_MODEL` | `openai-fast` | مدل رایگان Pollinations. |
 | `POLLINATIONS_MIN_INTERVAL` | `46` | فاصلهٔ ایمن بین درخواست‌های رایگان Pollinations (ثانیه). |
 | `COMPOSIO_API_KEY` | خالی | کلید Composio برای ابزارهای ابری. |
@@ -148,6 +152,15 @@ uvicorn app.main:app --host 0.0.0.0 --port 12000
 | `OFFICE_MAX_STEPS` | `8` | حداکثر گام‌های یک نقشه. |
 | `REQUEST_TIMEOUT` | `120` | مهلت درخواست‌های عمومی. |
 | `PORT` | `12000` | پورت اجرا. |
+| `OFFICE_SELF_HEAL_ENABLED` | `1` | ثبت خودکار خطاها و فعال بودن نگهبان. |
+| `OFFICE_SELF_HEAL_AUTO_FIX` | `1` | ارسال خودکار خطاهای سیستمی به مهندس. |
+| `OFFICE_SELF_HEAL_AUTO_PUSH` | `1` | push خودکار پس از سبز شدن pytest. |
+| `OFFICE_SELF_HEAL_RESTART` | `0` | اجرای مجدد پروسهٔ سرور پس از push. |
+| `OFFICE_SELF_HEAL_REPO_DIR` | `.` | مسیر مخزن گیت برای ترمیم. |
+| `OFFICE_SELF_HEAL_REMOTE` | `origin` | ریموت گیت‌هاب. |
+| `OFFICE_SELF_HEAL_BRANCH` | `main` | شاخهٔ انتشار. |
+| `OFFICE_SELF_HEAL_TEST_TIMEOUT` | `180` | مهلت اجرای pytest در محیط ایزوله. |
+| `OFFICE_AUTO_RELOAD` | `1` | اجرای uvicorn با reload در `run.sh` تا pull خودکار اعمال شود. |
 
 > هیچ کلیدی را در `static/` یا داخل کد نگذارید. فایل `.env` در `.gitignore` است.
 
@@ -216,6 +229,31 @@ uvicorn app.main:app --host 0.0.0.0 --port 12000
 ```
 
 اگر استودیو خواب باشد (سرویس رایگان Render)، وضعیت با خطای روشن نمایش داده می‌شود و برنامه متوقف نمی‌شود.
+
+---
+
+## نگهبان و توسعه‌دهندهٔ خودکار
+
+خطاهای سیستمی و باگ‌های اجرای کارمندان در جدول `healing_issues` ثبت می‌شوند. خطاهای ابزارهای بیرونی (مثل OAuth ناقص) هم برای گزارش ثبت می‌شوند اما به‌طور خودکار کد را تغییر نمی‌دهند.
+
+چرخهٔ تعمیر:
+
+1. Orchestrator، Scheduler یا API خطا را ثبت می‌کند.
+2. کارمند **برنامه‌نویس و عیب‌یاب** با اولویت `GROQ_API_KEY`، سپس `OPENROUTER_API_KEY` و در نهایت Pollinations یک پچ JSON حداقلی پیشنهاد می‌دهد.
+3. پچ فقط در `app/` و `static/` و در یک **git worktree** موقت اعمال می‌شود؛ تغییر `tests/`، `app/healing.py` و `app/config.py` ممنوع است.
+4. `python -m pytest -q` در همان محیط ایزوله اجرا می‌شود.
+5. فقط اگر همهٔ تست‌ها سبز شوند، commit ساخته و به شاخهٔ `main` در GitHub push می‌شود. در غیر این صورت تغییرات دور ریخته می‌شوند.
+6. اگر `OFFICE_SELF_HEAL_RESTART=1` باشد پروسهٔ سرور با `execv` دوباره اجرا می‌شود؛ در حالت `run.sh` با `OFFICE_AUTO_RELOAD=1`، pull شدن کد باعث reload خودکار uvicorn می‌شود.
+
+تب **سلامت** در داشبورد، خلاصهٔ پرونده‌ها، وضعیت کلیدهای Groq/OpenRouter، تحلیل مهندس، خروجی تست و کامیت را نشان می‌دهد. دکمهٔ **بررسی و ارتقای خودکار** یک self-check کامل اجرا می‌کند و در صورت سالم بودن تست‌ها فقط گزارش «سالم» ثبت می‌کند.
+
+نمونهٔ API:
+
+```bash
+curl http://localhost:12000/api/healing
+curl -X POST http://localhost:12000/api/healing/check -H 'Content-Type: application/json' -d '{"auto_fix": true}'
+curl -X POST http://localhost:12000/api/healing/issues/<issue_id>/repair
+```
 
 ---
 
@@ -327,6 +365,8 @@ docker run --rm -p 12000:12000 --env-file .env -v "$PWD/data:/app/data" office-r
 ---
 
 ## محدودیت‌ها و نکات امنیتی
+
+- خودترمیمی یک قابلیت پرریسک است. پیش از فعال‌سازی `OFFICE_SELF_HEAL_AUTO_PUSH` مطمئن شوید مخزن و شاخهٔ هدف درست است. تغییر تست‌ها و فایل‌های حساس مسدود شده است، اما بررسی diff کامیت‌های خودکار همچنان توصیه می‌شود.
 
 - **Pollinations رایگان** محدودیت «یک پاسخ در هر ۴۵ ثانیه برای هر شبکه» دارد. برنامه این محدودیت را تشخیص می‌دهد، صبر می‌کند و دوباره تلاش می‌کند؛ اما کارهای چندمرحله‌ای ممکن است کند شوند. برای سرعت بیشتر `OPENROUTER_API_KEY` بگذارید.
 - **Composio** باید مجوز اجرای ابزار داشته باشد. کلید بدون `tool_execution` فقط وضعیت اتصال را می‌خواند و اجرای ابزار را رد می‌کند؛ پیام دقیق در رابط نمایش داده می‌شود.

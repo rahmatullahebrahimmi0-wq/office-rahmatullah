@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+import traceback
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -16,6 +17,7 @@ from .bamyan import BamyanClient
 from .composio_client import ComposioClient
 from .config import Settings
 from .employees import EMPLOYEES, MANAGER, Employee, get_employee
+from .healing import SelfHealingManager
 from .llm import LLMClient, LLMError
 from .store import Store
 from .tools import TOOL_SPECS, ToolContext, catalog_for, run_tool
@@ -98,6 +100,7 @@ class Orchestrator:
         bus: EventBus,
         http: httpx.AsyncClient,
         bamyan: BamyanClient | None = None,
+        healer: SelfHealingManager | None = None,
     ):
         self.settings = settings
         self.store = store
@@ -106,6 +109,7 @@ class Orchestrator:
         self.bus = bus
         self.http = http
         self.bamyan = bamyan
+        self.healer = healer
         self.scheduler: Any = None
         self._running: dict[str, asyncio.Task] = {}
 
@@ -185,13 +189,28 @@ class Orchestrator:
             self._publish_task(task_id, "task.cancelled")
         except Exception as exc:  # noqa: BLE001 - task must always land in a final state
             logger.exception("Task %s failed", task_id)
+            message = f"اجرای کار با خطا متوقف شد: {str(exc)[:400]}"
             self.store.update_task(
                 task_id,
                 status="failed",
-                error=f"اجرای کار با خطا متوقف شد: {str(exc)[:400]}",
+                error=message,
                 finished_at=now_iso(),
                 duration_ms=int((time.perf_counter() - started) * 1000),
             )
+            if self.healer:
+                self.healer.record_issue(
+                    title="خطای سیستمی در اجرای کارمند",
+                    error=message + "\n\n" + traceback.format_exc(),
+                    kind="system",
+                    source="orchestrator",
+                    severity="high",
+                    context={
+                        "task_id": task_id,
+                        "prompt": truncate(task.get("prompt", ""), 1200),
+                    },
+                    task_id=task_id,
+                    agent_id="engineer",
+                )
             self._publish_task(task_id, "task.failed")
 
     def _publish_task(self, task_id: str, event_type: str) -> None:
@@ -383,6 +402,20 @@ class Orchestrator:
                     "hint": tool_outcome.meta.get("hint", ""),
                 },
             )
+            if not tool_outcome.ok and self.healer:
+                self.healer.record_tool_failure(
+                    title=f"خطای ابزار {TOOL_SPECS[tool].label}",
+                    error=tool_outcome.summary,
+                    context={
+                        "tool": tool,
+                        "tool_input": tool_input,
+                        "hint": tool_outcome.meta.get("hint", ""),
+                        "task_id": task["id"],
+                    },
+                    task_id=task["id"],
+                    step_id=record["id"],
+                    agent_id=employee.id,
+                )
 
         try:
             report = await self._agent_report(
@@ -406,6 +439,25 @@ class Orchestrator:
             )
             failed = self.store.get_step(record["id"]) or record
             self.bus.publish(task["id"], "step.failed", {"step": failed, "error": message})
+            if self.healer:
+                self.healer.record_issue(
+                    title=f"خطای مدل در گام {step.title}",
+                    error=message,
+                    kind="llm",
+                    source="employee",
+                    severity="medium",
+                    context={
+                        "task_id": task["id"],
+                        "agent_id": employee.id,
+                        "step_id": record["id"],
+                        "prompt": truncate(task.get("prompt", ""), 1000),
+                    },
+                    task_id=task["id"],
+                    step_id=record["id"],
+                    agent_id=employee.id,
+                    auto=False,
+                    status="reported",
+                )
             reports.append(
                 {"agent": employee.name, "title": step.title, "report": message}
             )

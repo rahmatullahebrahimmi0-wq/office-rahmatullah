@@ -56,6 +56,26 @@ SCHEDULE_FIELDS = {
     "last_task_id",
 }
 
+HEALING_FIELDS = {
+    "status",
+    "severity",
+    "title",
+    "error",
+    "context",
+    "analysis",
+    "patch_json",
+    "test_output",
+    "tests_ok",
+    "commit_sha",
+    "pushed",
+    "attempts",
+    "auto",
+    "report",
+    "finished_at",
+    "duration_ms",
+    "updated_at",
+}
+
 
 class Store:
     def __init__(self, path: Path):
@@ -133,6 +153,36 @@ class Store:
                     ON schedules (enabled, next_run_at);
                 CREATE INDEX IF NOT EXISTS idx_schedule_runs
                     ON schedule_runs (schedule_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS healing_issues (
+                    id TEXT PRIMARY KEY,
+                    source TEXT NOT NULL DEFAULT 'system',
+                    kind TEXT NOT NULL DEFAULT 'system',
+                    severity TEXT NOT NULL DEFAULT 'medium',
+                    title TEXT NOT NULL,
+                    error TEXT DEFAULT '',
+                    context TEXT DEFAULT '',
+                    task_id TEXT DEFAULT '',
+                    step_id TEXT DEFAULT '',
+                    agent_id TEXT DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'recorded',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    analysis TEXT DEFAULT '',
+                    patch_json TEXT DEFAULT '',
+                    test_output TEXT DEFAULT '',
+                    tests_ok INTEGER,
+                    commit_sha TEXT DEFAULT '',
+                    pushed INTEGER NOT NULL DEFAULT 0,
+                    auto INTEGER NOT NULL DEFAULT 1,
+                    report TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    finished_at TEXT DEFAULT '',
+                    duration_ms INTEGER DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_healing_created
+                    ON healing_issues (created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_healing_status
+                    ON healing_issues (status, updated_at DESC);
                 """
             )
             columns = {
@@ -483,6 +533,115 @@ class Store:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    # --------------------------- self healing ---------------------------
+
+    def create_healing_issue(
+        self,
+        *,
+        title: str,
+        kind: str = "system",
+        source: str = "system",
+        severity: str = "medium",
+        error: str = "",
+        context: dict[str, Any] | None = None,
+        task_id: str = "",
+        step_id: str = "",
+        agent_id: str = "",
+        status: str = "recorded",
+        auto: bool = True,
+    ) -> dict[str, Any]:
+        issue_id = new_id("heal_")
+        timestamp = now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO healing_issues
+                    (id, source, kind, severity, title, error, context, task_id, step_id,
+                     agent_id, status, auto, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    issue_id,
+                    source,
+                    kind,
+                    severity,
+                    title[:240],
+                    error[:12000],
+                    json.dumps(context or {}, ensure_ascii=False)[:20000],
+                    task_id,
+                    step_id,
+                    agent_id,
+                    status,
+                    1 if auto else 0,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            self._conn.commit()
+        return self.get_healing_issue(issue_id) or {}
+
+    def get_healing_issue(self, issue_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM healing_issues WHERE id = ?", (issue_id,)
+        ).fetchone()
+        return _healing_row(row) if row else None
+
+    def list_healing_issues(
+        self, limit: int = 40, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 200)
+        if status:
+            rows = self._conn.execute(
+                "SELECT * FROM healing_issues WHERE status = ? "
+                "ORDER BY created_at DESC LIMIT ?",
+                (status, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM healing_issues ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [_healing_row(row) for row in rows]
+
+    def update_healing_issue(self, issue_id: str, **fields: Any) -> None:
+        clean = {key: value for key, value in fields.items() if key in HEALING_FIELDS}
+        if not clean:
+            return
+        clean["updated_at"] = now_iso()
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE healing_issues SET {assignments} WHERE id = ?",
+                (*clean.values(), issue_id),
+            )
+            self._conn.commit()
+
+    def healing_summary(self) -> dict[str, Any]:
+        rows = self._conn.execute(
+            "SELECT status, COUNT(*) AS total FROM healing_issues GROUP BY status"
+        ).fetchall()
+        by_status = {str(row["status"]): int(row["total"]) for row in rows}
+        total = sum(by_status.values())
+        terminal_ok = {"healthy", "healed", "skipped"}
+        open_count = sum(
+            count for status, count in by_status.items() if status not in terminal_ok
+        )
+        pushed_row = self._conn.execute(
+            "SELECT COUNT(*) AS total FROM healing_issues WHERE pushed = 1"
+        ).fetchone()
+        last_row = self._conn.execute(
+            "SELECT created_at FROM healing_issues ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+        return {
+            "total": total,
+            "open": open_count,
+            "healed": by_status.get("healed", 0) + by_status.get("healthy", 0),
+            "failed": by_status.get("failed", 0),
+            "pushed": int(pushed_row["total"] or 0) if pushed_row else 0,
+            "by_status": by_status,
+            "last_issue_at": last_row["created_at"] if last_row else "",
+        }
+
     def mark_interrupted_tasks(self) -> int:
         with self._lock:
             cursor = self._conn.execute(
@@ -541,6 +700,35 @@ def _schedule_row(row: sqlite3.Row) -> dict[str, Any]:
         "last_run_at": row["last_run_at"] or "",
         "next_run_at": row["next_run_at"] or "",
         "last_task_id": row["last_task_id"] or "",
+    }
+
+
+def _healing_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "source": row["source"],
+        "kind": row["kind"],
+        "severity": row["severity"],
+        "title": row["title"],
+        "error": row["error"] or "",
+        "context": _load_json(row["context"] or "{}", {}),
+        "task_id": row["task_id"] or "",
+        "step_id": row["step_id"] or "",
+        "agent_id": row["agent_id"] or "",
+        "status": row["status"],
+        "attempts": int(row["attempts"] or 0),
+        "analysis": row["analysis"] or "",
+        "patch": _load_json(row["patch_json"] or "[]", []),
+        "test_output": row["test_output"] or "",
+        "tests_ok": None if row["tests_ok"] is None else bool(row["tests_ok"]),
+        "commit_sha": row["commit_sha"] or "",
+        "pushed": bool(row["pushed"]),
+        "auto": bool(row["auto"]),
+        "report": row["report"] or "",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "finished_at": row["finished_at"] or "",
+        "duration_ms": int(row["duration_ms"] or 0),
     }
 
 

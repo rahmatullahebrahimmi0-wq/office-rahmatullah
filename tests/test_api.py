@@ -72,6 +72,8 @@ def test_index_serves_persian_rtl_ui(client):
         assert card in response.text
     assert "گفتگوی صوتی یا متنی با مدیر دفتر" in response.text
     assert "شبکه‌های انتشار" in response.text
+    assert "سلامت و خودترمیمی سیستم" in response.text
+    assert "بررسی و ارتقای خودکار" in response.text
 
 
 def test_employees_and_status(client):

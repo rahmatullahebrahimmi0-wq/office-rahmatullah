@@ -18,6 +18,7 @@ class ScriptedLLM:
         *,
         temperature: float = 0.6,
         max_tokens: int = 1400,
+        providers: list[str] | None = None,
     ) -> LLMReply:
         self.calls.append(messages)
         index = min(len(self.calls) - 1, len(self.replies) - 1)

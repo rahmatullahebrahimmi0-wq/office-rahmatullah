@@ -62,6 +62,8 @@ class LLMClient:
             "model": model,
             "openrouter_configured": bool(self.settings.openrouter_api_key),
             "openrouter_model": self.settings.openrouter_model,
+            "groq_configured": bool(self.settings.groq_api_key),
+            "groq_model": self.settings.groq_model,
             "pollinations_model": self.settings.pollinations_model,
             "last_used": (
                 {"provider": self.last_used[0], "model": self.last_used[1]}
@@ -76,15 +78,24 @@ class LLMClient:
         *,
         temperature: float = 0.6,
         max_tokens: int = 1400,
+        providers: list[str] | None = None,
     ) -> LLMReply:
-        providers = ["openrouter", "pollinations"]
-        if not self.settings.openrouter_api_key:
+        requested = providers or ["openrouter", "pollinations"]
+        providers = []
+        for provider in requested:
+            if provider in {"groq", "openrouter"} and not self._key_for(provider):
+                continue
+            if provider not in {"groq", "openrouter", "pollinations"}:
+                continue
+            if provider not in providers:
+                providers.append(provider)
+        if not providers:
             providers = ["pollinations"]
 
         errors: list[str] = []
         for provider in providers:
             # Pollinations rate limits are handled (with waiting) inside _call_once.
-            attempts = 2 if provider == "openrouter" else 1
+            attempts = 2 if provider in {"openrouter", "groq"} else 1
             for attempt in range(attempts):
                 try:
                     reply = await self._call(provider, messages, temperature, max_tokens)
@@ -114,6 +125,13 @@ class LLMClient:
                 return await self._call_once(provider, messages, temperature, max_tokens)
         return await self._call_once(provider, messages, temperature, max_tokens)
 
+    def _key_for(self, provider: str) -> str:
+        if provider == "groq":
+            return self.settings.groq_api_key
+        if provider == "openrouter":
+            return self.settings.openrouter_api_key
+        return ""
+
     async def _call_once(
         self,
         provider: str,
@@ -122,7 +140,15 @@ class LLMClient:
         max_tokens: int,
     ) -> LLMReply:
         started = time.perf_counter()
-        if provider == "openrouter":
+        if provider == "groq":
+            url = self.settings.groq_endpoint
+            model = self.settings.groq_model
+            headers = {
+                "Authorization": f"Bearer {self.settings.groq_api_key}",
+                "HTTP-Referer": "https://github.com/rahmatullahebrahimmi0-wq/office-rahmatullah",
+                "X-Title": "Office Rahmatullah",
+            }
+        elif provider == "openrouter":
             url = "https://openrouter.ai/api/v1/chat/completions"
             model = self.settings.openrouter_model
             headers = {

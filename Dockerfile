@@ -12,4 +12,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 EXPOSE 12000
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
+CMD ["sh", "-c", "if [ \"${OFFICE_AUTO_RELOAD:-0}\" = \"1\" ]; then exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --reload; else exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT}; fi"]

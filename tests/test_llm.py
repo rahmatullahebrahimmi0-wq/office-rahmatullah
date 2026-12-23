@@ -137,3 +137,30 @@ def test_status_reports_active_provider(settings):
     assert status["provider"] == "pollinations"
     assert status["model"] == "openai-fast"
     assert status["openrouter_configured"] is False
+
+
+@pytest.mark.asyncio
+async def test_groq_is_used_for_self_healing_engineer(settings):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=_completion("پچ پیشنهادی"))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = LLMClient(
+        replace(settings, groq_api_key="groq-secret", groq_model="llama-test"),
+        client=client,
+        retry_delay=0,
+    )
+
+    reply = await llm.complete(
+        [{"role": "user", "content": "خطا را اصلاح کن"}],
+        providers=["groq", "openrouter"],
+    )
+
+    assert reply.provider == "groq"
+    assert str(seen[0].url) == settings.groq_endpoint
+    assert seen[0].headers["authorization"] == "Bearer groq-secret"
+    payload = json.loads(seen[0].content)
+    assert payload["model"] == "llama-test"

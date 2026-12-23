@@ -17,6 +17,7 @@ from .bamyan import BamyanClient
 from .composio_client import OFFICE_TOOLKITS, ComposioClient, ComposioError
 from .config import BASE_DIR, Settings
 from .employees import EMPLOYEES, employees_public
+from .healing import HealingError, SelfHealingManager
 from .llm import LLMClient
 from .orchestrator import EventBus, Orchestrator
 from .scheduler import ScheduleError, Scheduler, normalize_networks
@@ -31,7 +32,7 @@ logging.basicConfig(
 logger = logging.getLogger("office")
 
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
@@ -71,6 +72,10 @@ class ScheduleCreate(BaseModel):
             raise ValueError(str(exc)) from exc
 
 
+class HealingCheckRequest(BaseModel):
+    auto_fix: bool = True
+
+
 class ScheduleUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
     prompt: str | None = Field(default=None, min_length=5, max_length=4000)
@@ -105,6 +110,7 @@ def create_app(
     composio: Any | None = None,
     store: Store | None = None,
     bamyan: Any | None = None,
+    healer: Any | None = None,
 ) -> FastAPI:
     resolved_settings = settings or Settings.load()
     resolved_settings.ensure_dirs()
@@ -124,6 +130,12 @@ def create_app(
             headers={"User-Agent": "office-rahmatullah/1.0"},
         )
         app.state.bus = EventBus()
+        app.state.healer = healer or SelfHealingManager(
+            settings=resolved_settings,
+            store=app.state.store,
+            llm=app.state.llm,
+            bus=app.state.bus,
+        )
         app.state.orchestrator = Orchestrator(
             settings=resolved_settings,
             store=app.state.store,
@@ -132,11 +144,13 @@ def create_app(
             bus=app.state.bus,
             http=app.state.http,
             bamyan=app.state.bamyan,
+            healer=app.state.healer,
         )
         app.state.scheduler = Scheduler(
             store=app.state.store,
             orchestrator=app.state.orchestrator,
             settings=resolved_settings,
+            healer=app.state.healer,
         )
         app.state.orchestrator.scheduler = app.state.scheduler
         await app.state.scheduler.start()
@@ -150,6 +164,9 @@ def create_app(
         finally:
             await app.state.scheduler.stop()
             await app.state.orchestrator.shutdown()
+            closer = getattr(app.state.healer, "shutdown", None)
+            if closer:
+                await closer()
             await app.state.http.aclose()
             for resource in (app.state.llm, app.state.composio, app.state.bamyan):
                 closer = getattr(resource, "aclose", None)
@@ -163,6 +180,27 @@ def create_app(
         version=APP_VERSION,
         lifespan=lifespan,
     )
+
+    @app.middleware("http")
+    async def capture_system_errors(request: Request, call_next: Any) -> Any:
+        try:
+            return await call_next(request)
+        except Exception as exc:  # noqa: BLE001 - log then preserve the original error
+            healer_ref = getattr(request.app.state, "healer", None)
+            if healer_ref and not request.url.path.startswith("/api/healing"):
+                healer_ref.record_issue(
+                    title=f"خطای API در {request.url.path}",
+                    error=str(exc),
+                    kind="system",
+                    source="api",
+                    severity="high",
+                    context={
+                        "method": request.method,
+                        "path": request.url.path,
+                        "query": str(request.url.query),
+                    },
+                )
+            raise
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.mount(
@@ -246,6 +284,7 @@ def create_app(
                 "owner": request.app.state.settings.github_owner,
                 "mode": "api" if request.app.state.settings.github_token else "composio",
             },
+            "healing": request.app.state.healer.status(),
             "scheduler": request.app.state.scheduler.status(),
             "employees": len(EMPLOYEES),
             "tools": len(TOOL_SPECS),
@@ -333,6 +372,42 @@ def create_app(
     @app.get("/api/stats")
     async def stats(request: Request, days: int = 7) -> dict[str, Any]:
         return request.app.state.store.stats(days=days)
+
+    @app.get("/api/healing")
+    async def healing_dashboard(request: Request, limit: int = 40) -> dict[str, Any]:
+        manager = request.app.state.healer
+        return {
+            "status": manager.status(),
+            "issues": request.app.state.store.list_healing_issues(limit=limit),
+            "summary": request.app.state.store.healing_summary(),
+        }
+
+    @app.get("/api/healing/issues/{issue_id}")
+    async def healing_issue(issue_id: str, request: Request) -> dict[str, Any]:
+        issue = request.app.state.store.get_healing_issue(issue_id)
+        if not issue:
+            raise HTTPException(status_code=404, detail="این گزارش خودترمیمی پیدا نشد.")
+        return {"issue": issue}
+
+    @app.post("/api/healing/check", status_code=202)
+    async def healing_check(
+        request: Request, payload: HealingCheckRequest | None = None
+    ) -> dict[str, Any]:
+        try:
+            issue = await request.app.state.healer.run_check(
+                auto_fix=True if payload is None else payload.auto_fix
+            )
+        except HealingError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"issue": issue, "status": request.app.state.healer.status()}
+
+    @app.post("/api/healing/issues/{issue_id}/repair", status_code=202)
+    async def healing_repair(issue_id: str, request: Request) -> dict[str, Any]:
+        try:
+            issue = request.app.state.healer.repair_issue(issue_id)
+        except HealingError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"issue": issue, "status": request.app.state.healer.status()}
 
     @app.get("/api/cinema/status")
     async def cinema_status(request: Request) -> dict[str, Any]:

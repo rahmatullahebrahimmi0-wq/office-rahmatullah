@@ -95,6 +95,7 @@ class Scheduler:
         orchestrator: "Orchestrator",
         settings: Settings,
         interval: float = 20.0,
+        healer: Any | None = None,
     ):
         self.store = store
         self.orchestrator = orchestrator
@@ -102,6 +103,7 @@ class Scheduler:
         self.timezone_name = settings.schedule_timezone or "Asia/Tehran"
         self.zone = resolve_zone(self.timezone_name)
         self.interval = interval
+        self.healer = healer
         self._task: asyncio.Task | None = None
         self.last_tick_at = ""
 
@@ -127,8 +129,17 @@ class Scheduler:
                 await self.tick()
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - scheduler must keep running
+            except Exception as exc:  # noqa: BLE001 - scheduler must keep running
                 logger.exception("Scheduler tick failed")
+                if self.healer:
+                    self.healer.record_issue(
+                        title="خطای حلقهٔ زمان‌بند",
+                        error=str(exc),
+                        kind="system",
+                        source="scheduler",
+                        severity="high",
+                        context={"timezone": self.timezone_name},
+                    )
             await asyncio.sleep(self.interval)
 
     def create_schedule(
@@ -233,9 +244,18 @@ class Scheduler:
             try:
                 task = self._launch(schedule, current, update_next=True)
                 launched.append(task)
-            except Exception:  # noqa: BLE001 - one bad schedule must not stop others
+            except Exception as exc:  # noqa: BLE001 - one bad schedule must not stop others
                 logger.exception("Could not launch schedule %s", schedule["id"])
                 self.store.add_schedule_run(schedule["id"], "", "failed")
+                if self.healer:
+                    self.healer.record_issue(
+                        title=f"خطای اجرای زمان‌بندی {schedule.get('name', '')}",
+                        error=str(exc),
+                        kind="system",
+                        source="scheduler",
+                        severity="high",
+                        context={"schedule_id": schedule.get("id", "")},
+                    )
         self.last_tick_at = now_iso()
         return launched
 

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/styles.css?v=1.7">
+  <link rel="stylesheet" href="/static/styles.css?v=2.0">
 </head>
 <body>
   <div class="scene" aria-hidden="true">
@@ -38,6 +38,7 @@
         <button class="nav-link" type="button" data-nav="cinema">استودیو</button>
         <button class="nav-link" type="button" data-nav="scheduler">زمان‌بند</button>
         <button class="nav-link" type="button" data-nav="stats">آمار</button>
+        <button class="nav-link" type="button" data-nav="healing">سلامت</button>
         <button class="nav-link" type="button" data-nav="settings">تنظیمات</button>
       </nav>
 
@@ -548,6 +549,70 @@
         </div>
       </section>
 
+      <!-- سلامت و خودترمیمی -->
+      <section class="view" id="view-healing" data-view="healing">
+        <div class="view-heading">
+          <div>
+            <span class="eyebrow">نگهبان و توسعه‌دهندهٔ خودکار</span>
+            <h1>سلامت و خودترمیمی سیستم</h1>
+            <p class="muted">خطاهای کارمندان ثبت می‌شوند، مهندس خودکار با Groq و OpenRouter راه‌حل می‌سازد، pytest را اجرا می‌کند و فقط در صورت سبز شدن همهٔ تست‌ها تغییرات را منتشر می‌کند.</p>
+          </div>
+          <div class="view-actions">
+            <button class="btn btn-ghost" id="healingRefresh" type="button">به‌روزرسانی گزارش‌ها</button>
+            <button class="btn btn-gold" id="healingCheck" type="button"><span>بررسی و ارتقای خودکار</span><span aria-hidden="true">↗</span></button>
+          </div>
+        </div>
+
+        <section class="healing-hero panel">
+          <div class="healing-hero-main">
+            <span class="healing-shield" aria-hidden="true">✦</span>
+            <div>
+              <span class="eyebrow">وضعیت نگهبان</span>
+              <h2 id="healingHeadline">در حال خواندن وضعیت…</h2>
+              <p id="healingSummaryText" class="muted">گزارش‌های خودترمیمی از پایگاه داده خوانده می‌شود.</p>
+            </div>
+          </div>
+          <div class="healing-hero-side">
+            <span class="status-pill" id="healingStatusPill">—</span>
+            <span class="healing-last" id="healingLastCheck">آخرین بررسی: —</span>
+          </div>
+        </section>
+
+        <div class="healing-kpis" id="healingKpis" aria-label="خلاصهٔ خودترمیمی"></div>
+
+        <div class="healing-columns">
+          <section class="panel healing-issues-panel">
+            <header class="panel-heading">
+              <div><span class="eyebrow">گزارش‌ها</span><h2>خودترمیمی‌های اخیر</h2></div>
+              <span class="badge" id="healingIssueCount">۰ گزارش</span>
+            </header>
+            <div class="healing-issues" id="healingIssues">
+              <p class="muted small">در حال خواندن گزارش‌ها…</p>
+            </div>
+          </section>
+
+          <section class="panel healing-side-panel">
+            <header class="panel-heading">
+              <div><span class="eyebrow">مهندس خودکار</span><h2>وضعیت مغز تعمیر</h2></div>
+            </header>
+            <div id="healingEngineer"></div>
+            <div class="healing-divider"></div>
+            <span class="eyebrow">محافظ‌ها</span>
+            <ul class="healing-guardrails" id="healingGuardrails"></ul>
+          </section>
+        </div>
+
+        <section class="panel healing-detail-panel">
+          <header class="panel-heading">
+            <div><span class="eyebrow">آخرین پرونده</span><h2>تحلیل، تست و انتشار</h2></div>
+            <span class="badge" id="healingDetailBadge">—</span>
+          </header>
+          <div id="healingDetail" class="healing-detail">
+            <p class="muted small">هنوز پرونده‌ای انتخاب نشده است.</p>
+          </div>
+        </section>
+      </section>
+
       <!-- تنظیمات -->
       <section class="view" id="view-settings" data-view="settings">
         <div class="view-heading">
@@ -558,6 +623,19 @@
           </div>
           <button class="btn btn-ghost" id="settingsRefresh" type="button">به‌روزرسانی وضعیت</button>
         </div>
+
+        <section class="healing-cta panel">
+          <div class="healing-cta-copy">
+            <span class="eyebrow">نگهبان خودکار</span>
+            <h2>سلامت و خودترمیمی سیستم</h2>
+            <p class="muted">خطاهای اجرایی را ببینید، وضعیت مهندس خودکار و آخرین تست‌ها را بررسی کنید یا همین حالا یک بررسی و ارتقای کامل را شروع کنید.</p>
+            <span class="healing-inline-state" id="settingsHealingState">در حال خواندن وضعیت…</span>
+          </div>
+          <div class="healing-cta-actions">
+            <button class="btn btn-ghost" type="button" data-nav="healing">مشاهدهٔ تب سلامت</button>
+            <button class="btn btn-gold" id="settingsHealCheck" type="button">بررسی و ارتقای خودکار</button>
+          </div>
+        </section>
 
         <div class="settings-grid" id="settingsServices">
           <p class="muted">در حال خواندن وضعیت سرویس‌ها…</p>
@@ -584,7 +662,7 @@
     </main>
 
     <footer class="footer">
-      <span>اتاق کار رحمت‌الله · دفتر کار هوشمند · نسخهٔ ۱.۲</span>
+      <span>اتاق کار رحمت‌الله · دفتر کار هوشمند · نسخهٔ ۱.۳</span>
       <span class="dot-sep" aria-hidden="true">·</span>
       <span>FastAPI + Pollinations + Bamyan Cinema + Composio</span>
     </footer>
@@ -593,6 +671,6 @@
   <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
   <noscript><div class="noscript">برای استفاده از دفتر هوشمند، جاوااسکریپت مرورگر را فعال کنید.</div></noscript>
-  <script src="/static/app.js?v=1.7" defer></script>
+  <script src="/static/app.js?v=2.0" defer></script>
 </body>
 </html>
