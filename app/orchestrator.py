@@ -25,6 +25,8 @@ from .utils import extract_json_object, has_persian, now_iso, truncate
 
 logger = logging.getLogger(__name__)
 
+FILE_LINK_RE = re.compile(r"\((/files/[^)\s]+)\)")
+
 
 @dataclass
 class PlanStep:
@@ -101,6 +103,8 @@ class Orchestrator:
         http: httpx.AsyncClient,
         bamyan: BamyanClient | None = None,
         healer: SelfHealingManager | None = None,
+        images: Any = None,
+        mobile: Any = None,
     ):
         self.settings = settings
         self.store = store
@@ -110,6 +114,8 @@ class Orchestrator:
         self.http = http
         self.bamyan = bamyan
         self.healer = healer
+        self.images = images
+        self.mobile = mobile
         self.scheduler: Any = None
         self._running: dict[str, asyncio.Task] = {}
 
@@ -378,6 +384,8 @@ class Orchestrator:
                 http=self.http,
                 bamyan=self.bamyan,
                 scheduler=self.scheduler,
+                images=self.images,
+                mobile=self.mobile,
             )
             tool_outcome = await run_tool(tool, tool_input, ctx)
             tool_detail = truncate(tool_outcome.detail or "", 8000)
@@ -494,6 +502,7 @@ class Orchestrator:
             f"تاریخ امروز: {_today()}\n"
             "قواعد: فارسی روان و دقیق بنویس؛ از خودت منبع یا واقعیت نساز؛ "
             "اگر ابزار خطا داد، صادقانه بگو و جایگزین قابل اجرا پیشنهاد بده؛ "
+            "هر مسیر یا پیوند فایل را عیناً از «جزئیات نتیجه» کپی کن و هیچ شناسه‌ای از خودت نساز؛ "
             "گزارش حداکثر ۳۵۰ کلمه و ساختارمند باشد. از تکرار دستور کاربر پرهیز کن."
         )
         memory = self._memory_block(reports)
@@ -545,7 +554,8 @@ class Orchestrator:
             "تو الان در حال تحویل پاسخ نهایی به کاربر هستی. "
             "خروجی باید یک پاسخ کامل، ساختارمند و آمادهٔ استفاده باشد؛ نه فهرست گزارش‌ها. "
             "اگر ابزاری خطا داده، در بخش کوتاه «محدودیت‌ها» صادقانه بنویس. "
-            "هر فایل، تصویر، ایمیل یا اقدامی که انجام شده را با مسیر یا پیوند بیاور. "
+            "هر فایل، تصویر، ایمیل یا اقدامی که انجام شده را با مسیر یا پیوند بیاور؛ "
+            "پیوند فایل را عیناً از گزارش ابزار کپی کن و شناسهٔ تازه نساز. "
             "فارسی روان، بدون مقدمهٔ طولانی، با تیترهای کوتاه."
         )
         memory = self._memory_block(reports, limit=1800)
@@ -569,7 +579,7 @@ class Orchestrator:
                 temperature=0.5,
                 max_tokens=1800,
             )
-            return reply.text.strip()
+            return self._with_files(task["id"], reply.text.strip())
         except LLMError as exc:
             logger.warning("Final synthesis failed: %s", exc)
             if not reports:
@@ -581,9 +591,29 @@ class Orchestrator:
                 f"### {item['agent']} — {item['title']}\n{item['report']}" for item in reports
             )
             note = f"\n\n> محدودیت: جمع‌بندی نهایی انجام نشد ({exc})."
-            return f"## نتیجهٔ کار دفتر\n\n{body}{note}"
+            return self._with_files(task["id"], f"## نتیجهٔ کار دفتر\n\n{body}{note}")
 
     # ----------------------------- helpers -----------------------------
+
+    def _produced_files(self, task_id: str) -> list[dict[str, str]]:
+        files: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for step in self.store.list_steps(task_id):
+            for match in FILE_LINK_RE.finditer(step.get("tool_detail") or ""):
+                url = match.group(1)
+                if url in seen:
+                    continue
+                seen.add(url)
+                files.append({"url": url, "name": url.rsplit("/", 1)[-1]})
+        return files
+
+    def _with_files(self, task_id: str, text: str) -> str:
+        files = self._produced_files(task_id)
+        if not files:
+            return text
+        lines = ["", "### فایل‌های تولیدشده"]
+        lines.extend(f"- [{item['name']}]({item['url']})" for item in files)
+        return f"{text}\n" + "\n".join(lines)
 
     def _memory_block(self, reports: list[dict[str, str]], limit: int = 1200) -> str:
         lines = []

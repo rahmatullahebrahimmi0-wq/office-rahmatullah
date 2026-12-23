@@ -28,6 +28,7 @@
     chatPrompt: $("#chatPrompt"),
     chatSend: $("#chatSend"),
     chatCharCount: $("#chatCharCount"),
+    chatFast: $("#chatFast"),
     voiceHint: $("#voiceHint"),
     progressTrack: $("#progressTrack"),
     progressFill: $("#progressFill"),
@@ -84,7 +85,11 @@
     settingsConnections: $("#settingsConnections"),
     settingsNote: $("#settingsNote"),
     toolCount: $("#toolCount"),
+    settingsDevices: $("#settingsDevices"),
     llmSummary: $("#llmSummary"),
+    voiceSummary: $("#voiceSummary"),
+    imageSummary: $("#imageSummary"),
+    mobileSummary: $("#mobileSummary"),
     composioSummary: $("#composioSummary"),
     execSummary: $("#execSummary"),
     bamyanSummary: $("#bamyanSummary"),
@@ -139,6 +144,14 @@
     voiceTarget: null,
     voiceTranscript: "",
     voiceAutoSend: false,
+    fastMode: true,
+    instantBusy: false,
+    instantHistory: [],
+    recorder: null,
+    recorderStream: null,
+    recorderChunks: [],
+    recorderTimer: 0,
+    recording: false,
   };
 
   const FALLBACK_EMPLOYEES = [
@@ -650,8 +663,23 @@
       }
       els.chatPrompt.value = "";
       updateChatCount();
-      startTask(prompt);
+      if (state.fastMode) startInstant(prompt);
+      else startTask(prompt);
     });
+
+    if (els.chatFast) {
+      els.chatFast.addEventListener("click", () => {
+        state.fastMode = !state.fastMode;
+        renderFastToggle();
+        toast(
+          state.fastMode
+            ? "حالت پاسخ فوری روشن شد؛ مدیر با Groq کوتاه پاسخ می‌دهد."
+            : "حالت کار کامل روشن شد؛ هفت کارمند کار را اجرا می‌کنند.",
+          "info"
+        );
+      });
+      renderFastToggle();
+    }
 
     els.chatPrompt.addEventListener("input", updateChatCount);
     els.chatPrompt.addEventListener("keydown", (event) => {
@@ -678,6 +706,7 @@
         button: els.homeVoice,
         label: "گفتگوی صوتی خانه",
         autoSend: true,
+        fast: true,
       })
     );
     els.chatVoice.addEventListener("click", () =>
@@ -688,6 +717,7 @@
         button: els.chatVoice,
         label: "گفتگوی صوتی مدیر",
         autoSend: true,
+        fast: true,
       })
     );
 
@@ -1041,18 +1071,59 @@
 
   // ------------------------------ status ------------------------------
 
+  const PROVIDER_LABELS = { groq: "Groq", openrouter: "OpenRouter", pollinations: "Pollinations" };
+
+  function providerLabel(provider) {
+    return PROVIDER_LABELS[provider] || provider || "—";
+  }
+
+  function renderFastToggle() {
+    if (!els.chatFast) return;
+    els.chatFast.classList.toggle("is-on", state.fastMode);
+    els.chatFast.setAttribute("aria-pressed", state.fastMode ? "true" : "false");
+  }
+
   function renderStatus(status) {
     const llm = status.llm || {};
-    const provider = llm.provider === "openrouter" ? "OpenRouter" : "Pollinations";
+    const provider = providerLabel(llm.provider);
     const model = llm.model || "—";
     els.modelText.textContent = `${provider} · ${model}`;
-    els.modelPill.title = llm.openrouter_configured
-      ? `OpenRouter فعال است (${llm.openrouter_model})`
-      : `مدل رایگان Pollinations (${llm.pollinations_model})؛ کلید OpenRouter تنظیم نشده است.`;
+    const latency = llm.last_latency_ms ? ` · آخرین پاسخ ${toFa(llm.last_latency_ms)} میلی‌ثانیه` : "";
+    els.modelPill.title = llm.groq_configured
+      ? `Groq فعال است (${llm.groq_active_model || llm.groq_model})${latency}`
+      : llm.openrouter_configured
+        ? `OpenRouter فعال است (${llm.openrouter_model})${latency}`
+        : `مدل رایگان Pollinations (${llm.pollinations_model})؛ کلید Groq یا OpenRouter تنظیم نشده است.`;
     if (!state.busy) setOffice("idle");
 
     els.llmSummary.textContent = provider;
     els.llmSummary.className = "good";
+    if (els.voiceHint && llm.groq_stt_configured) {
+      els.voiceHint.textContent = `گفتار با ${llm.groq_stt_model} در Groq به متن تبدیل می‌شود؛ پاسخ کوتاه و فوری.`;
+    }
+
+    const voice = status.llm || {};
+    if (els.voiceSummary) {
+      els.voiceSummary.textContent = voice.groq_stt_configured
+        ? voice.groq_stt_model || "Whisper"
+        : "تنظیم نشده";
+      els.voiceSummary.className = voice.groq_stt_configured ? "good" : "warn";
+    }
+    const images = status.images || {};
+    if (els.imageSummary) {
+      const usingCloudflare = images.provider === "cloudflare" && images.cloudflare_available;
+      els.imageSummary.textContent = usingCloudflare ? "Workers AI" : "Pollinations";
+      els.imageSummary.className = usingCloudflare ? "good" : "warn";
+    }
+    const mobile = status.mobile || {};
+    if (els.mobileSummary) {
+      els.mobileSummary.textContent = !mobile.configured
+        ? "تنظیم نشده"
+        : mobile.reachable
+          ? `${toFa(mobile.device_count || 0)} گوشی`
+          : "دردسترس نیست";
+      els.mobileSummary.className = mobile.configured && mobile.reachable ? "good" : mobile.configured ? "warn" : "bad";
+    }
 
     const composio = status.composio || {};
     if (!composio.configured) {
@@ -1104,6 +1175,8 @@
     const composio = status.composio || {};
     const github = status.github || {};
     const bamyan = status.bamyan || {};
+    const images = status.images || {};
+    const mobile = status.mobile || {};
     const connections = composio.connections || {};
 
     const cards = [
@@ -1126,11 +1199,39 @@
         state: composio.configured && composio.reachable ? serviceState(true) : serviceState(false, composio.configured),
       },
       {
+        icon: "⚡",
+        title: "Groq (گفتگوی فوری و صدا)",
+        note: llm.groq_configured
+          ? `مدل گفتگو ${llm.groq_active_model || llm.groq_model} و گفتار ${llm.groq_stt_model} فعال است.`
+          : "کلید GROQ_API_KEY تنظیم نشده؛ پاسخ‌ها کندتر و با Pollinations است.",
+        state: llm.groq_configured ? serviceState(true) : serviceState(false, true),
+      },
+      {
+        icon: "▤",
+        title: "Cloudflare Workers AI",
+        note: images.configured
+          ? images.cloudflare_available
+            ? `تصویر با ${images.cloudflare_model} ساخته می‌شود.`
+            : images.last_error || "مجوز Workers AI روی توکن Cloudflare فعال نیست."
+          : "کلید Cloudflare تنظیم نشده؛ تصویر با Pollinations ساخته می‌شود.",
+        state: images.configured && images.cloudflare_available ? serviceState(true) : serviceState(false, images.configured),
+      },
+      {
+        icon: "▢",
+        title: "MobileRun (گوشی)",
+        note: mobile.configured
+          ? mobile.reachable
+            ? `${toFa(mobile.device_count || 0)} گوشی آماده؛ کنترل مرورگر، فیسبوک شخصی و یوتیوب.`
+            : mobile.error || "کلید تنظیم شده اما سرویس در دسترس نیست."
+          : "کلید MOBILERUN_API_KEY تنظیم نشده است.",
+        state: mobile.configured && mobile.reachable ? serviceState(true) : serviceState(false, mobile.configured),
+      },
+      {
         icon: "◇",
-        title: "OpenRouter",
+        title: "OpenRouter / Pollinations",
         note: llm.openrouter_configured
-          ? `مدل ${llm.openrouter_model || "OpenRouter"} فعال است.`
-          : "کلید تنظیم نشده؛ مغز رایگان Pollinations فعال است.",
+          ? `مدل ${llm.openrouter_model || "OpenRouter"} آمادهٔ پشتیبان است.`
+          : "کلید OpenRouter تنظیم نشده؛ پشتیبان رایگان Pollinations فعال است.",
         state: llm.openrouter_configured ? serviceState(true) : serviceState(false, true),
       },
       {
@@ -1192,6 +1293,28 @@
       })
       .join("");
 
+    if (els.settingsDevices) {
+      const devices = mobile.devices || [];
+      if (!mobile.configured) {
+        els.settingsDevices.innerHTML =
+          '<p class="muted small">MobileRun تنظیم نشده است؛ کلید <code>MOBILERUN_API_KEY</code> را در Secrets بگذارید تا کنترل مرورگر، فیسبوک شخصی و یوتیوب روی گوشی فعال شود.</p>';
+      } else if (!devices.length) {
+        els.settingsDevices.innerHTML = `<p class="muted small">${escapeHtml(mobile.hint || "هیچ گوشی‌ای در حساب MobileRun ثبت نشده است.")}</p>`;
+      } else {
+        els.settingsDevices.innerHTML = `
+          <h3 class="devices-title">گوشی‌های MobileRun</h3>
+          ${devices
+            .map(
+              (device) => `<div class="connection-row">
+                <span class="service-icon" aria-hidden="true">▢</span>
+                <div><strong>${escapeHtml(device.name || device.id)}</strong><span>${escapeHtml(device.platform || "—")} · ${escapeHtml(device.status || "—")}</span></div>
+                <span class="badge">${escapeHtml(device.id)}</span>
+              </div>`
+            )
+            .join("")}`;
+      }
+    }
+
     const noteParts = [];
     if (!composio.configured) {
       noteParts.push("<strong>Composio تنظیم نشده است.</strong> کلید <code>COMPOSIO_API_KEY</code> را در Secrets بگذارید تا ابزارهای ابری فعال شوند.");
@@ -1205,8 +1328,17 @@
         noteParts.push("<strong>همهٔ اتصال‌های اصلی برقرارند.</strong> ابزارهای ابری آمادهٔ اجرا هستند.");
       }
     }
-    if (!llm.openrouter_configured) {
-      noteParts.push("مغز رایگان <strong>Pollinations</strong> فعال است؛ برای سرعت بیشتر می‌توانید <code>OPENROUTER_API_KEY</code> را تنظیم کنید.");
+    if (!llm.groq_configured) {
+      noteParts.push("کلید <code>GROQ_API_KEY</code> تنظیم نشده؛ گفتگوی فوری و تبدیل صدای Whisper کندتر یا غیرفعال است.");
+    }
+    if (images.configured && !images.cloudflare_available) {
+      noteParts.push("توکن Cloudflare فعال است اما Workers AI اجازه نداد؛ در داشبورد Cloudflare مجوز <strong>Workers AI</strong> را به توکن بدهید.");
+    }
+    if (mobile.configured && mobile.reachable && !(mobile.device_count || 0)) {
+      noteParts.push("در حساب MobileRun گوشی‌ای ثبت نشده؛ برای کنترل مرورگر، فیسبوک شخصی و یوتیوب یک گوشی بسازید.");
+    }
+    if (!llm.groq_configured && !llm.openrouter_configured) {
+      noteParts.push("مغز رایگان <strong>Pollinations</strong> فعال است؛ برای سرعت بیشتر <code>GROQ_API_KEY</code> را تنظیم کنید.");
     }
     if (!bamyan.reachable) {
       noteParts.push("استودیوی بامیان در دسترس نیست؛ ساخت ویدیو تا بیدار شدن سرویس ممکن است خطا بدهد.");
@@ -1818,6 +1950,53 @@
     }
   }
 
+
+  async function startInstant(prompt) {
+    if (state.instantBusy) {
+      toast("پاسخ فوری در حال آماده‌شدن است؛ یک لحظه صبر کنید.", "info");
+      return;
+    }
+    const clean = String(prompt || "").trim();
+    if (!clean) return;
+    setView("chat");
+    state.instantBusy = true;
+    if (els.chatSend) els.chatSend.disabled = true;
+    els.chatManagerStatus.textContent = "مدیر در حال پاسخ فوری…";
+    setOffice("busy");
+    appendBubble("user", escapeHtml(clean).replace(/\n/g, "<br>"));
+    const bubbleId = appendBubble("manager", typingHtml(), { pending: true });
+    const startedAt = performance.now();
+    try {
+      const result = await api("/api/chat/instant", {
+        method: "POST",
+        body: { message: clean, history: state.instantHistory.slice(-6) },
+        timeout: 25000,
+      });
+      const elapsed = result.roundtrip_ms || Math.round(performance.now() - startedAt);
+      state.instantHistory.push(
+        { role: "user", content: clean },
+        { role: "assistant", content: result.reply || "" }
+      );
+      if (state.instantHistory.length > 12) state.instantHistory = state.instantHistory.slice(-12);
+      updateBubble(
+        bubbleId,
+        `<div class="markdown">${renderMarkdown(result.reply || "")}</div>
+         <div class="bubble-time">${escapeHtml(providerLabel(result.provider))} · ${escapeHtml(result.model || "")} · ${fmtDuration(elapsed)}${result.fast ? " · پاسخ فوری" : ""}</div>`
+      );
+      els.chatManagerStatus.textContent = result.fast ? "پاسخ فوری آماده شد" : "پاسخ آماده شد";
+      setOffice("idle");
+      speakText(result.reply || "");
+    } catch (error) {
+      updateBubble(bubbleId, `<p>${escapeHtml(error.message || "پاسخ فوری آماده نشد.")}</p>`);
+      els.chatManagerStatus.textContent = "خطا در پاسخ فوری";
+      setOffice("error");
+      toast(error.message || "پاسخ فوری آماده نشد.", "error");
+    } finally {
+      state.instantBusy = false;
+      if (els.chatSend) els.chatSend.disabled = false;
+    }
+  }
+
   function closeStream() {
     if (state.stream) {
       state.stream.close();
@@ -2064,19 +2243,176 @@
 
   // ------------------------------ voice ------------------------------
 
+  function serverVoiceAvailable() {
+    return Boolean(
+      window.MediaRecorder &&
+        navigator.mediaDevices &&
+        navigator.mediaDevices.getUserMedia &&
+        state.status?.llm?.groq_stt_configured
+    );
+  }
+
   function initVoiceSupport() {
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) {
+    const server = Boolean(window.MediaRecorder && navigator.mediaDevices?.getUserMedia);
+    if (!server && !Recognition) {
       els.chatVoice.disabled = true;
       els.homeVoice.disabled = true;
       els.chatVoice.title = "مرورگر از ورودی صوتی پشتیبانی نمی‌کند.";
       els.homeVoice.title = "مرورگر از ورودی صوتی پشتیبانی نمی‌کند.";
-      els.voiceHint.textContent = "مرورگر شما Web Speech API را پشتیبانی نمی‌کند؛ متن را تایپ کنید.";
+      els.voiceHint.textContent = "مرورگر شما ورودی صوتی را پشتیبانی نمی‌کند؛ متن را تایپ کنید.";
       els.homeVoiceStatus.textContent = "ورودی صوتی در این مرورگر فعال نیست.";
     }
   }
 
   function startVoice(target) {
+    if (state.recording) {
+      stopRecording();
+      return;
+    }
+    if (serverVoiceAvailable()) {
+      startServerVoice(target);
+      return;
+    }
+    startBrowserVoice(target);
+  }
+
+  async function startServerVoice(target) {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+    } catch {
+      toast("اجازهٔ دسترسی به میکروفون داده نشد.", "error");
+      return;
+    }
+    state.voiceTarget = target;
+    state.voiceTranscript = "";
+    state.voiceAutoSend = Boolean(target.autoSend);
+    state.recording = true;
+    state.recorderStream = stream;
+    state.recorderChunks = [];
+    const options = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? { mimeType: "audio/webm;codecs=opus" }
+      : undefined;
+    const recorder = options ? new MediaRecorder(stream, options) : new MediaRecorder(stream);
+    state.recorder = recorder;
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) state.recorderChunks.push(event.data);
+    };
+    recorder.onstop = () => finishServerRecording(target);
+    recorder.start();
+    target.button.classList.add("is-listening");
+    target.status.textContent = "در حال گوش دادن… صحبت کنید؛ با سکوت خودکار ارسال می‌شود.";
+    if (target.button === els.chatVoice) els.chatMode.textContent = "صوتی";
+    monitorSilence(stream);
+  }
+
+  function monitorSilence(stream) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      state.recorderTimer = window.setTimeout(stopRecording, 12000);
+      return;
+    }
+    try {
+      const context = new AudioCtx();
+      const source = context.createMediaStreamSource(stream);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const buffer = new Uint8Array(analyser.fftSize);
+      const startedAt = performance.now();
+      let lastLoudAt = 0;
+      state.audioContext = context;
+      state.recorderTimer = window.setInterval(() => {
+        analyser.getByteTimeDomainData(buffer);
+        let sum = 0;
+        for (let index = 0; index < buffer.length; index += 1) {
+          const value = (buffer[index] - 128) / 128;
+          sum += value * value;
+        }
+        const rms = Math.sqrt(sum / buffer.length);
+        const now = performance.now();
+        if (rms > 0.04) lastLoudAt = now;
+        if (lastLoudAt && now - lastLoudAt > 1200) {
+          stopRecording();
+          return;
+        }
+        if (now - startedAt > 12000) stopRecording();
+      }, 100);
+    } catch {
+      state.recorderTimer = window.setTimeout(stopRecording, 12000);
+    }
+  }
+
+  function stopRecording() {
+    const recorder = state.recorder;
+    state.recording = false;
+    window.clearInterval(state.recorderTimer);
+    window.clearTimeout(state.recorderTimer);
+    state.recorderTimer = 0;
+    if (state.audioContext) {
+      state.audioContext.close().catch(() => {});
+      state.audioContext = null;
+    }
+    if (state.recorderStream) {
+      state.recorderStream.getTracks().forEach((track) => track.stop());
+      state.recorderStream = null;
+    }
+    const target = state.voiceTarget;
+    if (target) {
+      target.button.classList.remove("is-listening");
+      target.status.textContent = "در حال تبدیل گفتار با Whisper…";
+    }
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+  }
+
+  async function finishServerRecording(target) {
+    const chunks = state.recorderChunks;
+    state.recorderChunks = [];
+    if (target.button === els.chatVoice) els.chatMode.textContent = "متنی";
+    const blob = new Blob(chunks, { type: "audio/webm" });
+    if (blob.size < 1500) {
+      target.status.textContent = "چیزی شنیده نشد؛ دوباره تلاش کنید.";
+      return;
+    }
+    const form = new FormData();
+    form.append("file", blob, "voice.webm");
+    form.append("language", "fa");
+    try {
+      const response = await fetch("/api/voice/transcribe", { method: "POST", body: form });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.detail || "تبدیل گفتار ناموفق بود.");
+      const text = String(data.text || "").trim();
+      if (!text) throw new Error("گفتاری شنیده نشد.");
+      target.status.textContent = `شنیده شد: ${truncate(text, 90)}`;
+      handleVoiceTranscript(target, text);
+    } catch (error) {
+      target.status.textContent = error.message || "تبدیل گفتار ناموفق بود.";
+      toast(error.message || "تبدیل گفتار ناموفق بود.", "error");
+    }
+  }
+
+  function handleVoiceTranscript(target, text) {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    state.voiceTranscript = clean;
+    if (target.fast) {
+      state.fastMode = true;
+      renderFastToggle();
+      if (target.input) target.input.value = "";
+      startInstant(clean);
+      return;
+    }
+    target.input.value = clean;
+    if (state.voiceAutoSend && target.form) {
+      target.status.textContent = "ارسال پیام صوتی به مدیر…";
+      target.form.requestSubmit();
+    }
+  }
+
+  function startBrowserVoice(target) {
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Recognition) {
       toast("ورودی صوتی در این مرورگر پشتیبانی نمی‌شود.", "error");
@@ -2128,10 +2464,9 @@
       state.recognitionActive = false;
       target.button.classList.remove("is-listening");
       if (target.button === els.chatVoice) els.chatMode.textContent = "متنی";
-      if (state.voiceTranscript && state.voiceAutoSend) {
-        target.status.textContent = "ارسال پیام صوتی به مدیر…";
-        target.form.requestSubmit();
-      } else if (!state.voiceTranscript) {
+      if (state.voiceTranscript) {
+        handleVoiceTranscript(target, state.voiceTranscript);
+      } else {
         target.status.textContent = "چیزی شنیده نشد؛ دوباره تلاش کنید.";
       }
     };

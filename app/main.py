@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
@@ -16,9 +17,11 @@ from pydantic import BaseModel, Field, field_validator
 from .bamyan import BamyanClient
 from .composio_client import OFFICE_TOOLKITS, ComposioClient, ComposioError
 from .config import BASE_DIR, Settings
-from .employees import EMPLOYEES, employees_public
+from .employees import EMPLOYEES, MANAGER, employees_public
 from .healing import HealingError, SelfHealingManager
-from .llm import LLMClient
+from .images import ImageStudio
+from .llm import LLMClient, LLMError
+from .mobilerun import MobileRunClient
 from .orchestrator import EventBus, Orchestrator
 from .scheduler import ScheduleError, Scheduler, normalize_networks
 from .store import Store
@@ -46,6 +49,11 @@ class TaskCreate(BaseModel):
         if len(cleaned) < 2:
             raise ValueError("متن دستور خیلی کوتاه است.")
         return cleaned
+
+
+class InstantChat(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    history: list[dict[str, str]] = []
 
 
 class ScheduleCreate(BaseModel):
@@ -125,6 +133,8 @@ def create_app(
         app.state.llm = llm or LLMClient(resolved_settings)
         app.state.composio = composio or ComposioClient(resolved_settings)
         app.state.bamyan = bamyan or BamyanClient(resolved_settings)
+        app.state.images = ImageStudio(resolved_settings)
+        app.state.mobile = MobileRunClient(resolved_settings)
         app.state.http = httpx.AsyncClient(
             timeout=httpx.Timeout(resolved_settings.request_timeout, connect=20.0),
             headers={"User-Agent": "office-rahmatullah/1.0"},
@@ -145,6 +155,8 @@ def create_app(
             http=app.state.http,
             bamyan=app.state.bamyan,
             healer=app.state.healer,
+            images=app.state.images,
+            mobile=app.state.mobile,
         )
         app.state.scheduler = Scheduler(
             store=app.state.store,
@@ -154,6 +166,9 @@ def create_app(
         )
         app.state.orchestrator.scheduler = app.state.scheduler
         await app.state.scheduler.start()
+        warmup = getattr(app.state.llm, "warmup", None)
+        if warmup:
+            await warmup()
         logger.info(
             "Office Rahmatullah ready | provider=%s | composio=%s",
             app.state.llm.status().get("provider"),
@@ -168,7 +183,13 @@ def create_app(
             if closer:
                 await closer()
             await app.state.http.aclose()
-            for resource in (app.state.llm, app.state.composio, app.state.bamyan):
+            for resource in (
+                app.state.llm,
+                app.state.composio,
+                app.state.bamyan,
+                app.state.images,
+                app.state.mobile,
+            ):
                 closer = getattr(resource, "aclose", None)
                 if closer:
                     await closer()
@@ -232,9 +253,10 @@ def create_app(
     @app.get("/api/status")
     async def status(request: Request) -> dict[str, Any]:
         llm_status = request.app.state.llm.status()
-        composio_result, bamyan_result = await asyncio.gather(
+        composio_result, bamyan_result, mobile_result = await asyncio.gather(
             request.app.state.composio.status(),
             request.app.state.bamyan.status(),
+            request.app.state.mobile.status(),
             return_exceptions=True,
         )
         if isinstance(composio_result, Exception):
@@ -272,6 +294,22 @@ def create_app(
             }
         else:
             bamyan_status = bamyan_result
+        if isinstance(mobile_result, Exception):
+            logger.warning("MobileRun status failed: %s", mobile_result)
+            mobile_status = {
+                "configured": bool(request.app.state.settings.mobilerun_api_key),
+                "reachable": False,
+                "devices": [],
+                "device_count": 0,
+                "default_device_id": request.app.state.settings.mobilerun_device_id,
+                "model": request.app.state.settings.mobilerun_model,
+                "error": str(mobile_result)[:300],
+                "hint": "وضعیت MobileRun در دسترس نیست.",
+                "console_url": "https://cloud.mobilerun.ai",
+                "last_task": None,
+            }
+        else:
+            mobile_status = mobile_result
         return {
             "ok": True,
             "version": APP_VERSION,
@@ -279,6 +317,8 @@ def create_app(
             "llm": llm_status,
             "composio": composio_status,
             "bamyan": bamyan_status,
+            "mobile": mobile_status,
+            "images": await request.app.state.images.check(),
             "github": {
                 "configured": bool(request.app.state.settings.github_token),
                 "owner": request.app.state.settings.github_owner,
@@ -290,6 +330,74 @@ def create_app(
             "tools": len(TOOL_SPECS),
             "tasks": request.app.state.store.count_tasks(),
         }
+
+    @app.post("/api/chat/instant")
+    async def instant_chat(payload: InstantChat, request: Request) -> dict[str, Any]:
+        settings = request.app.state.settings
+        llm = request.app.state.llm
+        system_prompt = (
+            f"{MANAGER.prompt}\n\n"
+            "این یک گفت‌وگوی صوتی زنده است. پاسخ کوتاه، شفاهی و حداکثر سه جمله بده؛ "
+            "اگر کاربر کار بزرگ یا چندمرحله‌ای خواست، در یک جمله بگو که آن را به کارمندان می‌سپاری."
+        )
+        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        for item in payload.history[-6:]:
+            role = str(item.get("role") or "").strip()
+            content = str(item.get("content") or "").strip()
+            if role in {"user", "assistant"} and content:
+                messages.append({"role": role, "content": content[:1500]})
+        messages.append({"role": "user", "content": payload.message.strip()})
+
+        started = time.perf_counter()
+        try:
+            reply = await llm.complete(
+                messages,
+                temperature=0.4,
+                max_tokens=settings.groq_voice_max_tokens,
+            )
+        except LLMError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "reply": reply.text,
+            "provider": reply.provider,
+            "model": reply.model,
+            "latency_ms": reply.latency_ms,
+            "roundtrip_ms": elapsed_ms,
+            "fast": reply.provider == "groq" and elapsed_ms < 2000,
+        }
+
+    @app.post("/api/voice/transcribe")
+    async def transcribe_voice(
+        request: Request,
+        file: UploadFile = File(...),
+        language: str = Form("fa"),
+    ) -> dict[str, Any]:
+        audio = await file.read()
+        if not audio:
+            raise HTTPException(status_code=400, detail="فایل صوتی خالی است.")
+        if len(audio) > 20 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="فایل صوتی بزرگ‌تر از ۲۰ مگابایت است.")
+        started = time.perf_counter()
+        try:
+            result = await request.app.state.llm.transcribe(
+                audio,
+                filename=file.filename or "voice.webm",
+                language=language,
+                content_type=file.content_type or "audio/webm",
+            )
+        except LLMError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {
+            "text": result.text,
+            "model": result.model,
+            "latency_ms": result.latency_ms,
+            "roundtrip_ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    @app.get("/api/mobile/devices")
+    async def mobile_devices(request: Request) -> dict[str, Any]:
+        return {"status": await request.app.state.mobile.status(force=True)}
 
     @app.get("/api/tasks")
     async def list_tasks(request: Request, limit: int = 20) -> dict[str, Any]:

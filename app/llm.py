@@ -13,9 +13,15 @@ from .config import Settings
 
 logger = logging.getLogger(__name__)
 
+GROQ_MODEL_ERRORS = ("decommission", "not found", "does not exist", "no such model", "invalid model")
+
 
 class LLMError(RuntimeError):
     pass
+
+
+class _ModelUnavailable(LLMError):
+    """The provider rejected the model name, so the next model can be tried."""
 
 
 @dataclass
@@ -26,8 +32,15 @@ class LLMReply:
     latency_ms: int
 
 
+@dataclass
+class Transcription:
+    text: str
+    model: str
+    latency_ms: int
+
+
 class LLMClient:
-    """Talks to OpenRouter when a key exists, otherwise to free Pollinations."""
+    """Groq first (fast), then OpenRouter, then free Pollinations."""
 
     def __init__(
         self,
@@ -44,33 +57,97 @@ class LLMClient:
         self._retry_delay = retry_delay
         self._pollinations_lock = asyncio.Lock()
         self._next_pollinations_at = 0.0
+        self._groq_dead_models: set[str] = set()
+        self._groq_active_model = ""
         self.last_used: tuple[str, str] | None = None
+        self.last_latency_ms: int | None = None
 
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
 
+    # ------------------------------ status ------------------------------
+
+    def _providers(self) -> list[str]:
+        providers: list[str] = []
+        if self.settings.groq_api_key:
+            providers.append("groq")
+        if self.settings.openrouter_api_key:
+            providers.append("openrouter")
+        providers.append("pollinations")
+        return providers
+
+    def groq_models(self) -> list[str]:
+        models: list[str] = []
+        for model in (self.settings.groq_model, *self.settings.groq_fallback_models):
+            if model and model not in models:
+                models.append(model)
+        return models
+
     def status(self) -> dict[str, Any]:
-        primary = "openrouter" if self.settings.openrouter_api_key else "pollinations"
-        model = (
-            self.settings.openrouter_model
-            if primary == "openrouter"
-            else self.settings.pollinations_model
-        )
+        primary = self._providers()[0]
+        if primary == "groq":
+            model = self._groq_active_model or self.settings.groq_model
+        elif primary == "openrouter":
+            model = self.settings.openrouter_model
+        else:
+            model = self.settings.pollinations_model
         return {
             "provider": primary,
             "model": model,
-            "openrouter_configured": bool(self.settings.openrouter_api_key),
-            "openrouter_model": self.settings.openrouter_model,
+            "fast": primary == "groq",
             "groq_configured": bool(self.settings.groq_api_key),
             "groq_model": self.settings.groq_model,
+            "groq_active_model": self._groq_active_model,
+            "groq_fallback_models": list(self.settings.groq_fallback_models),
+            "groq_stt_model": self.settings.groq_stt_model,
+            "groq_stt_configured": bool(self.settings.groq_api_key),
+            "openrouter_configured": bool(self.settings.openrouter_api_key),
+            "openrouter_model": self.settings.openrouter_model,
             "pollinations_model": self.settings.pollinations_model,
             "last_used": (
                 {"provider": self.last_used[0], "model": self.last_used[1]}
                 if self.last_used
                 else None
             ),
+            "last_latency_ms": self.last_latency_ms,
         }
+
+    async def warmup(self) -> None:
+        """Pick a Groq model the account really serves, before the first request."""
+        if not self.settings.groq_api_key:
+            return
+        try:
+            response = await self._client.get(
+                f"{self.settings.groq_base_url}/models",
+                headers={"Authorization": f"Bearer {self.settings.groq_api_key}"},
+                timeout=12.0,
+            )
+            if response.status_code >= 400:
+                return
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("Groq warmup skipped: %s", exc)
+            return
+        available = {
+            str(item.get("id"))
+            for item in data.get("data", [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        if not available:
+            return
+        for model in self.groq_models():
+            if model in available:
+                self._groq_active_model = model
+                self._groq_dead_models.update(
+                    candidate
+                    for candidate in self.groq_models()
+                    if candidate not in available
+                )
+                return
+        logger.warning("None of the configured Groq models are available")
+
+    # ------------------------------ chat ------------------------------
 
     async def complete(
         self,
@@ -80,30 +157,38 @@ class LLMClient:
         max_tokens: int = 1400,
         providers: list[str] | None = None,
     ) -> LLMReply:
-        requested = providers or ["openrouter", "pollinations"]
-        providers = []
-        for provider in requested:
-            if provider in {"groq", "openrouter"} and not self._key_for(provider):
-                continue
-            if provider not in {"groq", "openrouter", "pollinations"}:
-                continue
-            if provider not in providers:
-                providers.append(provider)
-        if not providers:
-            providers = ["pollinations"]
+        if providers is not None:
+            selected: list[str] = []
+            for provider in providers:
+                if provider in {"groq", "openrouter"} and not self._key_for(provider):
+                    continue
+                if provider not in {"groq", "openrouter", "pollinations"}:
+                    continue
+                if provider not in selected:
+                    selected.append(provider)
+            providers = selected or ["pollinations"]
+        else:
+            providers = self._providers()
 
         errors: list[str] = []
         for provider in providers:
             # Pollinations rate limits are handled (with waiting) inside _call_once.
-            attempts = 2 if provider in {"openrouter", "groq"} else 1
+            attempts = 2 if provider in {"groq", "openrouter"} else 1
             for attempt in range(attempts):
                 try:
                     reply = await self._call(provider, messages, temperature, max_tokens)
                     self.last_used = (reply.provider, reply.model)
+                    self.last_latency_ms = reply.latency_ms
                     return reply
+                except _ModelUnavailable as exc:
+                    errors.append(f"{provider}: {exc}")
+                    logger.warning("Model unavailable on %s: %s", provider, exc)
+                    break
                 except (httpx.HTTPError, LLMError, ValueError) as exc:
                     errors.append(f"{provider}: {exc}")
-                    logger.warning("LLM attempt failed (%s/%s): %s", provider, attempt + 1, exc)
+                    logger.warning(
+                        "LLM attempt failed (%s/%s): %s", provider, attempt + 1, exc
+                    )
                     if attempt < attempts - 1:
                         await asyncio.sleep(self._retry_delay * (attempt + 1))
 
@@ -120,6 +205,8 @@ class LLMClient:
         temperature: float,
         max_tokens: int,
     ) -> LLMReply:
+        if provider == "groq":
+            return await self._call_groq(messages, temperature, max_tokens)
         if provider == "pollinations":
             async with self._pollinations_lock:
                 return await self._call_once(provider, messages, temperature, max_tokens)
@@ -132,22 +219,46 @@ class LLMClient:
             return self.settings.openrouter_api_key
         return ""
 
+    async def _call_groq(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+    ) -> LLMReply:
+        errors: list[str] = []
+        for model in self.groq_models():
+            if model in self._groq_dead_models:
+                continue
+            try:
+                reply = await self._call_once(
+                    "groq", messages, temperature, max_tokens, model=model
+                )
+            except _ModelUnavailable as exc:
+                self._groq_dead_models.add(model)
+                errors.append(f"{model}: {exc}")
+                logger.info("Groq model %s is unavailable, trying the next one", model)
+                continue
+            self._groq_active_model = model
+            return reply
+        raise LLMError(
+            "مدل‌های Groq در دسترس نیستند. "
+            + (" | ".join(errors[-2:]) if errors else "همهٔ مدل‌ها رد شده‌اند.")
+        )
+
     async def _call_once(
         self,
         provider: str,
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int,
+        *,
+        model: str = "",
     ) -> LLMReply:
         started = time.perf_counter()
         if provider == "groq":
-            url = self.settings.groq_endpoint
-            model = self.settings.groq_model
-            headers = {
-                "Authorization": f"Bearer {self.settings.groq_api_key}",
-                "HTTP-Referer": "https://github.com/rahmatullahebrahimmi0-wq/office-rahmatullah",
-                "X-Title": "Office Rahmatullah",
-            }
+            url = f"{self.settings.groq_base_url}/chat/completions"
+            model = model or self.settings.groq_model
+            headers = {"Authorization": f"Bearer {self.settings.groq_api_key}"}
         elif provider == "openrouter":
             url = "https://openrouter.ai/api/v1/chat/completions"
             model = self.settings.openrouter_model
@@ -181,7 +292,9 @@ class LLMClient:
             delay = _retry_after(response.text)
             logger.info("Pollinations free limit hit; waiting %ss", delay)
             await asyncio.sleep(min(delay + 2, 62))
-            self._next_pollinations_at = time.monotonic() + self.settings.pollinations_min_interval
+            self._next_pollinations_at = (
+                time.monotonic() + self.settings.pollinations_min_interval
+            )
             started = time.perf_counter()
             response = await self._client.post(url, json=payload, headers=headers)
 
@@ -190,9 +303,10 @@ class LLMClient:
                 time.monotonic() + self.settings.pollinations_min_interval
             )
         if response.status_code >= 400:
-            raise LLMError(
-                f"کد {response.status_code} از {provider}: {response.text[:220]}"
-            )
+            body = response.text[:220]
+            if provider == "groq" and _is_model_error(response.status_code, body):
+                raise _ModelUnavailable(f"مدل {model} در دسترس نیست: {body}")
+            raise LLMError(f"کد {response.status_code} از {provider}: {body}")
 
         try:
             data = response.json()
@@ -205,6 +319,63 @@ class LLMClient:
 
         latency = int((time.perf_counter() - started) * 1000)
         return LLMReply(text=text.strip(), provider=provider, model=model, latency_ms=latency)
+
+    # ------------------------------ speech ------------------------------
+
+    async def transcribe(
+        self,
+        audio: bytes,
+        filename: str = "voice.webm",
+        language: str = "fa",
+        content_type: str = "audio/webm",
+    ) -> Transcription:
+        if not self.settings.groq_api_key:
+            raise LLMError(
+                "برای تبدیل گفتار به متن، کلید GROQ_API_KEY لازم است."
+            )
+        if not audio:
+            raise LLMError("فایل صوتی خالی است.")
+        started = time.perf_counter()
+        url = f"{self.settings.groq_base_url}/audio/transcriptions"
+        data = {
+            "model": self.settings.groq_stt_model,
+            "response_format": "json",
+            "temperature": "0",
+        }
+        if language:
+            data["language"] = language
+        try:
+            response = await self._client.post(
+                url,
+                headers={"Authorization": f"Bearer {self.settings.groq_api_key}"},
+                data=data,
+                files={"file": (filename, audio, content_type or "audio/webm")},
+            )
+        except httpx.HTTPError as exc:
+            raise LLMError(f"ارتباط با Groq برای تبدیل گفتار برقرار نشد: {exc}") from exc
+        if response.status_code >= 400:
+            raise LLMError(
+                f"Groq گفتار را تبدیل نکرد (کد {response.status_code}): {response.text[:200]}"
+            )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise LLMError("پاسخ Groq برای گفتار نامعتبر بود.") from exc
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            raise LLMError("گفتاری در فایل صوتی شنیده نشد.")
+        return Transcription(
+            text=text,
+            model=self.settings.groq_stt_model,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+
+
+def _is_model_error(status: int, body: str) -> bool:
+    if status not in {400, 404}:
+        return False
+    lowered = body.lower()
+    return "model" in lowered and any(word in lowered for word in GROQ_MODEL_ERRORS)
 
 
 def _retry_after(text: str) -> int:
