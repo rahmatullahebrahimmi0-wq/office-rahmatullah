@@ -61,6 +61,17 @@ def test_index_serves_persian_rtl_ui(client):
     assert 'dir="rtl"' in response.text
     assert "دفتر کار هوشمند رحمت‌الله" in response.text
     assert "/static/app.js" in response.text
+    for card in (
+        "کدنویسی و گیت‌هاب",
+        "ویدیوساز سریالی",
+        "تحقیق و جستجو",
+        "انتشار و زمان‌بندی",
+        "گزارش‌ها و آمارها",
+        "ارتباطات و پیام‌ها",
+    ):
+        assert card in response.text
+    assert "گفتگوی صوتی یا متنی با مدیر دفتر" in response.text
+    assert "شبکه‌های انتشار" in response.text
 
 
 def test_employees_and_status(client):
@@ -211,3 +222,53 @@ def test_schedule_validation(client):
         "/api/schedules", json={**base, "time": "10:00", "days": [0, 3]}
     ).status_code == 422
     assert test_client.post("/api/schedules", json={**base, "time": "10:00", "days": [1, 1, 2]}).status_code == 201
+
+
+def test_stats_endpoint_reports_daily_and_employees(client):
+    test_client, _llm = client
+    created = test_client.post("/api/tasks", json={"prompt": "یک متن کوتاه بنویس"})
+    _wait_for_status(test_client, created.json()["task_id"])
+
+    stats = test_client.get("/api/stats?days=7").json()
+    assert stats["days"] == 7
+    assert stats["tasks"]["total"] == 1
+    assert stats["tasks"]["completed"] == 1
+    assert stats["steps"]["total"] == 1
+    assert len(stats["daily"]) == 7
+    assert any(item["agent_id"] == "writer" for item in stats["employees"])
+
+
+def test_schedule_networks_are_validated_and_persisted(client):
+    test_client, _llm = client
+    created = test_client.post(
+        "/api/schedules",
+        json={
+            "name": "انتشار شبکه‌ها",
+            "prompt": "ویدیو را در یوتیوب و تلگرام منتشر کن",
+            "time": "20:15",
+            "days": [1, 3],
+            "networks": ["youtube", "telegram"],
+        },
+    )
+    assert created.status_code == 201
+    schedule = created.json()["schedule"]
+    assert set(schedule["networks"]) == {"youtube", "telegram"}
+
+    updated = test_client.patch(
+        f"/api/schedules/{schedule['id']}",
+        json={"networks": ["facebook", "googledrive"]},
+    )
+    assert updated.status_code == 200
+    assert set(updated.json()["schedule"]["networks"]) == {"facebook", "googledrive"}
+
+    invalid = test_client.post(
+        "/api/schedules",
+        json={
+            "name": "نامعتبر",
+            "prompt": "تست",
+            "time": "20:15",
+            "days": [1],
+            "networks": ["instagram"],
+        },
+    )
+    assert invalid.status_code == 422

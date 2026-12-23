@@ -3,10 +3,19 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .utils import new_id, now_iso
+
+NETWORK_LABELS = {
+    "youtube": "یوتیوب",
+    "facebook": "فیسبوک",
+    "telegram": "تلگرام",
+    "googledrive": "گوگل درایو",
+}
+ALLOWED_NETWORKS = set(NETWORK_LABELS)
 
 TASK_FIELDS = {
     "status",
@@ -38,6 +47,7 @@ SCHEDULE_FIELDS = {
     "prompt",
     "time_of_day",
     "days_json",
+    "networks_json",
     "timezone",
     "enabled",
     "updated_at",
@@ -102,6 +112,7 @@ class Store:
                     prompt TEXT NOT NULL,
                     time_of_day TEXT NOT NULL,
                     days_json TEXT NOT NULL DEFAULT '[]',
+                    networks_json TEXT NOT NULL DEFAULT '[]',
                     timezone TEXT NOT NULL,
                     enabled INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
@@ -124,6 +135,14 @@ class Store:
                     ON schedule_runs (schedule_id, created_at DESC);
                 """
             )
+            columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(schedules)").fetchall()
+            }
+            if "networks_json" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE schedules ADD COLUMN networks_json TEXT NOT NULL DEFAULT '[]'"
+                )
             self._conn.commit()
 
     def close(self) -> None:
@@ -168,6 +187,122 @@ class Store:
     def count_tasks(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) AS total FROM tasks").fetchone()
         return int(row["total"]) if row else 0
+
+    def stats(self, days: int = 7) -> dict[str, Any]:
+        days = min(max(int(days), 1), 30)
+        status_rows = self._conn.execute(
+            "SELECT status, COUNT(*) AS total, COALESCE(SUM(duration_ms), 0) AS duration_ms "
+            "FROM tasks GROUP BY status"
+        ).fetchall()
+        by_status = {str(row["status"]): int(row["total"]) for row in status_rows}
+        total_tasks = sum(by_status.values())
+        completed = by_status.get("completed", 0)
+        failed = by_status.get("failed", 0)
+        running = by_status.get("running", 0) + by_status.get("queued", 0)
+
+        employee_rows = self._conn.execute(
+            """
+            SELECT agent_id,
+                   MAX(agent_name) AS agent_name,
+                   COUNT(*) AS steps,
+                   SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+                   SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                   SUM(CASE WHEN tool_ok = 1 THEN 1 ELSE 0 END) AS tools_ok,
+                   SUM(CASE WHEN tool_ok = 0 THEN 1 ELSE 0 END) AS tools_failed,
+                   COALESCE(SUM(duration_ms), 0) AS duration_ms
+            FROM steps
+            GROUP BY agent_id
+            """
+        ).fetchall()
+        employees = [
+            {
+                "agent_id": row["agent_id"],
+                "agent_name": row["agent_name"] or row["agent_id"],
+                "steps": int(row["steps"] or 0),
+                "completed": int(row["completed"] or 0),
+                "failed": int(row["failed"] or 0),
+                "tools_ok": int(row["tools_ok"] or 0),
+                "tools_failed": int(row["tools_failed"] or 0),
+                "duration_ms": int(row["duration_ms"] or 0),
+            }
+            for row in employee_rows
+        ]
+
+        today = datetime.now(timezone.utc).date()
+        start = (today - timedelta(days=days - 1)).isoformat()
+        daily_rows = self._conn.execute(
+            """
+            SELECT substr(created_at, 1, 10) AS day,
+                   COUNT(*) AS total,
+                   SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+                   SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+            FROM tasks
+            WHERE created_at >= ?
+            GROUP BY day
+            """,
+            (start,),
+        ).fetchall()
+        daily_map = {str(row["day"]): row for row in daily_rows}
+        daily = []
+        for offset in range(days):
+            day = (today - timedelta(days=days - 1 - offset)).isoformat()
+            row = daily_map.get(day)
+            daily.append(
+                {
+                    "date": day,
+                    "total": int(row["total"]) if row else 0,
+                    "completed": int(row["completed"]) if row else 0,
+                    "failed": int(row["failed"]) if row else 0,
+                }
+            )
+
+        tool_rows = self._conn.execute(
+            """
+            SELECT tool, COUNT(*) AS total,
+                   SUM(CASE WHEN tool_ok = 1 THEN 1 ELSE 0 END) AS ok,
+                   SUM(CASE WHEN tool_ok = 0 THEN 1 ELSE 0 END) AS failed
+            FROM steps WHERE tool != '' GROUP BY tool ORDER BY total DESC LIMIT 12
+            """
+        ).fetchall()
+        tools = [
+            {
+                "tool": row["tool"],
+                "total": int(row["total"] or 0),
+                "ok": int(row["ok"] or 0),
+                "failed": int(row["failed"] or 0),
+            }
+            for row in tool_rows
+        ]
+
+        step_row = self._conn.execute(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(duration_ms), 0) AS duration_ms FROM steps"
+        ).fetchone()
+        schedule_row = self._conn.execute(
+            "SELECT COUNT(*) AS total, "
+            "SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS enabled FROM schedules"
+        ).fetchone()
+
+        return {
+            "days": days,
+            "tasks": {
+                "total": total_tasks,
+                "completed": completed,
+                "failed": failed,
+                "running": running,
+                "success_rate": round(completed / total_tasks * 100) if total_tasks else 0,
+            },
+            "steps": {
+                "total": int(step_row["total"] or 0) if step_row else 0,
+                "duration_ms": int(step_row["duration_ms"] or 0) if step_row else 0,
+            },
+            "schedules": {
+                "total": int(schedule_row["total"] or 0) if schedule_row else 0,
+                "enabled": int(schedule_row["enabled"] or 0) if schedule_row else 0,
+            },
+            "employees": employees,
+            "daily": daily,
+            "tools": tools,
+        }
 
     # ----------------------------- steps -----------------------------
 
@@ -240,6 +375,7 @@ class Store:
         prompt: str,
         time_of_day: str,
         days: list[int],
+        networks: list[str] | None = None,
         timezone: str,
         enabled: bool,
         next_run_at: str,
@@ -250,9 +386,9 @@ class Store:
             self._conn.execute(
                 """
                 INSERT INTO schedules
-                    (id, name, prompt, time_of_day, days_json, timezone, enabled,
+                    (id, name, prompt, time_of_day, days_json, networks_json, timezone, enabled,
                      created_at, updated_at, next_run_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     schedule_id,
@@ -260,6 +396,7 @@ class Store:
                     prompt,
                     time_of_day,
                     json.dumps(sorted(set(days))),
+                    json.dumps(sorted(set(networks or []))),
                     timezone,
                     1 if enabled else 0,
                     timestamp,
@@ -392,6 +529,11 @@ def _schedule_row(row: sqlite3.Row) -> dict[str, Any]:
         "prompt": row["prompt"],
         "time_of_day": row["time_of_day"],
         "days": [int(day) for day in days if str(day).isdigit()],
+        "networks": [
+            str(network)
+            for network in _load_json(row["networks_json"] or "[]", [])
+            if str(network) in ALLOWED_NETWORKS
+        ],
         "timezone": row["timezone"],
         "enabled": bool(row["enabled"]),
         "created_at": row["created_at"],

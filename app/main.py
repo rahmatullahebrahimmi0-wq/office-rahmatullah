@@ -19,7 +19,7 @@ from .config import BASE_DIR, Settings
 from .employees import EMPLOYEES, employees_public
 from .llm import LLMClient
 from .orchestrator import EventBus, Orchestrator
-from .scheduler import ScheduleError, Scheduler
+from .scheduler import ScheduleError, Scheduler, normalize_networks
 from .store import Store
 from .tools import TOOL_SPECS, tools_public
 from .utils import now_iso
@@ -31,7 +31,7 @@ logging.basicConfig(
 logger = logging.getLogger("office")
 
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
@@ -52,6 +52,7 @@ class ScheduleCreate(BaseModel):
     prompt: str = Field(min_length=5, max_length=4000)
     time: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     days: list[int] = []
+    networks: list[str] = []
     enabled: bool = True
 
     @field_validator("days")
@@ -61,12 +62,21 @@ class ScheduleCreate(BaseModel):
             raise ValueError("روزهای هفته باید بین ۱ تا ۷ باشند.")
         return sorted(set(value))
 
+    @field_validator("networks")
+    @classmethod
+    def _valid_networks(cls, value: list[str]) -> list[str]:
+        try:
+            return normalize_networks(value)
+        except ScheduleError as exc:
+            raise ValueError(str(exc)) from exc
+
 
 class ScheduleUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
     prompt: str | None = Field(default=None, min_length=5, max_length=4000)
     time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     days: list[int] | None = None
+    networks: list[str] | None = None
     enabled: bool | None = None
 
     @field_validator("days")
@@ -77,6 +87,16 @@ class ScheduleUpdate(BaseModel):
         if any(day < 1 or day > 7 for day in value):
             raise ValueError("روزهای هفته باید بین ۱ تا ۷ باشند.")
         return sorted(set(value))
+
+    @field_validator("networks")
+    @classmethod
+    def _valid_networks_update(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        try:
+            return normalize_networks(value)
+        except ScheduleError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 def create_app(
@@ -221,6 +241,11 @@ def create_app(
             "llm": llm_status,
             "composio": composio_status,
             "bamyan": bamyan_status,
+            "github": {
+                "configured": bool(request.app.state.settings.github_token),
+                "owner": request.app.state.settings.github_owner,
+                "mode": "api" if request.app.state.settings.github_token else "composio",
+            },
             "scheduler": request.app.state.scheduler.status(),
             "employees": len(EMPLOYEES),
             "tools": len(TOOL_SPECS),
@@ -305,6 +330,10 @@ def create_app(
             },
         )
 
+    @app.get("/api/stats")
+    async def stats(request: Request, days: int = 7) -> dict[str, Any]:
+        return request.app.state.store.stats(days=days)
+
     @app.get("/api/cinema/status")
     async def cinema_status(request: Request) -> dict[str, Any]:
         return {"status": await request.app.state.bamyan.status(force=True)}
@@ -327,6 +356,7 @@ def create_app(
                 prompt=payload.prompt,
                 time_of_day=payload.time,
                 days=payload.days,
+                networks=payload.networks,
                 enabled=payload.enabled,
             )
         except ScheduleError as exc:
@@ -345,6 +375,7 @@ def create_app(
                 prompt=payload.prompt,
                 time_of_day=payload.time,
                 days=payload.days,
+                networks=payload.networks,
                 enabled=payload.enabled,
             )
         except ScheduleError as exc:

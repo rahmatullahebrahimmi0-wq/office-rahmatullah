@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import Settings
-from .store import Store
+from .store import ALLOWED_NETWORKS, NETWORK_LABELS, Store
 from .utils import now_iso
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -41,6 +41,18 @@ def normalize_days(days: list[int] | list[str] | None) -> list[int]:
         if number < 1 or number > 7:
             raise ScheduleError("روزهای هفته باید بین ۱ تا ۷ باشند.")
         resolved.add(number)
+    return sorted(resolved)
+
+
+def normalize_networks(networks: list[str] | None) -> list[str]:
+    resolved: set[str] = set()
+    for network in networks or []:
+        value = str(network).strip().lower()
+        if value not in ALLOWED_NETWORKS:
+            raise ScheduleError(
+                "شبکهٔ انتشار باید یکی از youtube، facebook، telegram یا googledrive باشد."
+            )
+        resolved.add(value)
     return sorted(resolved)
 
 
@@ -126,6 +138,7 @@ class Scheduler:
         prompt: str,
         time_of_day: str,
         days: list[int] | None = None,
+        networks: list[str] | None = None,
         enabled: bool = True,
         now: datetime | None = None,
     ) -> dict[str, Any]:
@@ -139,6 +152,7 @@ class Scheduler:
             raise ScheduleError("متن دستور زمان‌بندی بیش از حد بلند است.")
         parse_time(time_of_day)
         clean_days = normalize_days(days)
+        clean_networks = normalize_networks(networks)
         current = now or datetime.now(timezone.utc)
         next_run = compute_next_run(current, time_of_day, clean_days, self.zone)
         return self.store.create_schedule(
@@ -146,6 +160,7 @@ class Scheduler:
             prompt=prompt,
             time_of_day=time_of_day.strip(),
             days=clean_days,
+            networks=clean_networks,
             timezone=self.timezone_name,
             enabled=enabled,
             next_run_at=next_run.isoformat(timespec="seconds"),
@@ -159,6 +174,7 @@ class Scheduler:
         prompt: str | None = None,
         time_of_day: str | None = None,
         days: list[int] | None = None,
+        networks: list[str] | None = None,
         enabled: bool | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
@@ -184,6 +200,8 @@ class Scheduler:
         if days is not None:
             clean_days = normalize_days(days)
             fields["days_json"] = json.dumps(clean_days)
+        if networks is not None:
+            fields["networks_json"] = json.dumps(normalize_networks(networks))
         if enabled is not None:
             fields["enabled"] = 1 if enabled else 0
         if time_changed or days_changed or enabled:
@@ -256,14 +274,21 @@ class Scheduler:
         self, template: str, now: datetime, schedule: dict[str, Any]
     ) -> str:
         local = now.astimezone(self.zone)
+        networks = schedule.get("networks") or []
+        network_labels = "، ".join(
+            NETWORK_LABELS[network] for network in networks if network in NETWORK_LABELS
+        )
         values = {
             "{{date}}": local.strftime("%Y-%m-%d"),
             "{{time}}": local.strftime("%H:%M"),
             "{{schedule}}": schedule["name"],
+            "{{networks}}": network_labels or "کانال‌های متصل",
         }
         rendered = template
         for key, value in values.items():
             rendered = rendered.replace(key, value)
+        if networks and "{{networks}}" not in template:
+            rendered += f"\n\nشبکه‌های انتشار: {network_labels}"
         return rendered
 
     def public_schedule(self, schedule: dict[str, Any]) -> dict[str, Any]:
@@ -276,6 +301,11 @@ class Scheduler:
         enriched["last_run_local"] = (
             last_at.astimezone(self.zone).isoformat(timespec="seconds") if last_at else ""
         )
+        enriched["networks"] = [
+            network
+            for network in schedule.get("networks", [])
+            if network in ALLOWED_NETWORKS
+        ]
         enriched["runs"] = self.store.list_schedule_runs(schedule["id"], limit=5)
         return enriched
 

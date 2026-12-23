@@ -5,54 +5,105 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
   const els = {
-    form: $("#commandForm"),
-    prompt: $("#prompt"),
-    sendBtn: $("#sendBtn"),
-    charCount: $("#charCount"),
-    chips: $("#chips"),
     modelText: $("#modelText"),
     modelPill: $("#modelPill"),
     officeDot: $("#officeDot"),
     officeText: $("#officeText"),
-    liveDot: $("#liveDot"),
-    liveMeta: $("#liveMeta"),
-    cancelBtn: $("#cancelBtn"),
-    emptyState: $("#emptyState"),
+    homeTasks: $("#homeTasks"),
+    homeSuccess: $("#homeSuccess"),
+    homeEmployees: $("#homeEmployees"),
+    homeSchedules: $("#homeSchedules"),
+    homeForm: $("#homeForm"),
+    homePrompt: $("#homePrompt"),
+    homeVoice: $("#homeVoice"),
+    homeVoiceStatus: $("#homeVoiceStatus"),
+    chatNew: $("#chatNew"),
+    chatLiveDot: $("#chatLiveDot"),
+    chatManagerStatus: $("#chatManagerStatus"),
+    chatMode: $("#chatMode"),
+    chatStream: $("#chatStream"),
+    chatError: $("#chatError"),
+    chatForm: $("#chatForm"),
+    chatVoice: $("#chatVoice"),
+    chatPrompt: $("#chatPrompt"),
+    chatSend: $("#chatSend"),
+    chatCharCount: $("#chatCharCount"),
+    voiceHint: $("#voiceHint"),
+    progressTrack: $("#progressTrack"),
+    progressFill: $("#progressFill"),
+    progressPercent: $("#progressPercent"),
+    progressLabel: $("#progressLabel"),
     taskEcho: $("#taskEcho"),
-    planBox: $("#planBox"),
+    planList: $("#planList"),
+    cancelBtn: $("#cancelBtn"),
+    stepCount: $("#stepCount"),
     timeline: $("#timeline"),
-    finalAnswer: $("#finalAnswer"),
-    taskError: $("#taskError"),
-    employees: $("#employees"),
+    employeesRefresh: $("#employeesRefresh"),
+    employeeChartTotal: $("#employeeChartTotal"),
+    employeeActivityChart: $("#employeeActivityChart"),
+    employeeGrid: $("#employeeGrid"),
+    employeeTable: $("#employeeTable"),
+    cinemaRefresh: $("#cinemaRefresh"),
+    cinemaSignal: $("#cinemaSignal"),
+    cinemaStatusText: $("#cinemaStatusText"),
+    cinemaVersion: $("#cinemaVersion"),
+    cinemaProjects: $("#cinemaProjects"),
+    cinemaQueue: $("#cinemaQueue"),
+    cinemaForm: $("#cinemaForm"),
+    cinemaPrompt: $("#cinemaPrompt"),
+    cinemaEpisodes: $("#cinemaEpisodes"),
+    cinemaSeconds: $("#cinemaSeconds"),
+    cinemaStyle: $("#cinemaStyle"),
+    cinemaAspect: $("#cinemaAspect"),
+    cinemaRecent: $("#cinemaRecent"),
+    schedulerPill: $("#schedulerPill"),
+    scheduleForm: $("#scheduleForm"),
+    scheduleName: $("#scheduleName"),
+    scheduleTime: $("#scheduleTime"),
+    schedulePrompt: $("#schedulePrompt"),
+    daysPicker: $("#daysPicker"),
+    networkPicker: $("#networkPicker"),
+    scheduleEnabled: $("#scheduleEnabled"),
+    scheduleTemplates: $("#scheduleTemplates"),
+    scheduleList: $("#scheduleList"),
+    scheduleCount: $("#scheduleCount"),
+    statsRefresh: $("#statsRefresh"),
+    kpiTasks: $("#kpiTasks"),
+    kpiSuccess: $("#kpiSuccess"),
+    kpiSteps: $("#kpiSteps"),
+    kpiSchedules: $("#kpiSchedules"),
+    dailyChart: $("#dailyChart"),
+    successDonut: $("#successDonut"),
+    donutValue: $("#donutValue"),
+    statsEmployeeTotal: $("#statsEmployeeTotal"),
+    statsEmployees: $("#statsEmployees"),
+    toolStats: $("#toolStats"),
+    recentTasks: $("#recentTasks"),
+    settingsRefresh: $("#settingsRefresh"),
+    settingsServices: $("#settingsServices"),
+    settingsConnections: $("#settingsConnections"),
+    settingsNote: $("#settingsNote"),
     toolCount: $("#toolCount"),
     llmSummary: $("#llmSummary"),
     composioSummary: $("#composioSummary"),
     execSummary: $("#execSummary"),
     bamyanSummary: $("#bamyanSummary"),
     schedulerSummary: $("#schedulerSummary"),
-    connections: $("#connections"),
-    composioNote: $("#composioNote"),
-    history: $("#history"),
-    refreshHistory: $("#refreshHistory"),
     toasts: $("#toasts"),
-    livePanel: $("#livePanel"),
-    schedulerPill: $("#schedulerPill"),
-    scheduleForm: $("#scheduleForm"),
-    scheduleName: $("#scheduleName"),
-    scheduleTime: $("#scheduleTime"),
-    schedulePrompt: $("#schedulePrompt"),
-    scheduleEnabled: $("#scheduleEnabled"),
-    daysPicker: $("#daysPicker"),
-    scheduleTemplates: $("#scheduleTemplates"),
-    scheduleList: $("#scheduleList"),
   };
 
   const state = {
+    view: "home",
     employees: [],
     tools: [],
     employeeMap: new Map(),
     toolMap: new Map(),
     status: null,
+    stats: null,
+    history: [],
+    schedules: [],
+    scheduler: null,
+    cinemaStatus: null,
     taskId: null,
     task: null,
     plan: null,
@@ -61,13 +112,20 @@
     busy: false,
     done: false,
     startedAt: 0,
-    schedules: [],
-    scheduler: null,
     selectedDays: new Set(),
+    selectedNetworks: new Set(),
+    liveEmployees: new Map(),
+    pendingBubbleId: "",
+    chatSeq: 0,
+    recognition: null,
+    recognitionActive: false,
+    voiceTarget: null,
+    voiceTranscript: "",
+    voiceAutoSend: false,
   };
 
   const FALLBACK_EMPLOYEES = [
-    { id: "manager", name: "مدیر دفتر", role: "هماهنگ‌کننده و ناظر زمان‌بند", emoji: "🧭", accent: "#e7c873" },
+    { id: "manager", name: "مدیر دفتر", role: "هماهنگ‌کننده و ناظر زمان‌بند", emoji: "🧭", accent: "#d9b45b" },
     { id: "engineer", name: "برنامه‌نویس، عیب‌یاب و مسئول گیت‌هاب", role: "مهندس نرم‌افزار و انتشار کد", emoji: "🛠️", accent: "#7dd3fc" },
     { id: "cinema", name: "تهیه‌کنندهٔ ویدیوهای سریالی", role: "کارگردان بامیان سینما", emoji: "🎬", accent: "#c4b5fd" },
     { id: "social", name: "مسئول تلگرام، جیمیل و انتشار", role: "ارتباطات و شبکه‌های اجتماعی", emoji: "📣", accent: "#fbbf24" },
@@ -100,10 +158,107 @@
     failed: { label: "خطا", cls: "error" },
   };
 
+  const DAY_LABELS = {
+    1: "دوشنبه",
+    2: "سه‌شنبه",
+    3: "چهارشنبه",
+    4: "پنجشنبه",
+    5: "جمعه",
+    6: "شنبه",
+    7: "یکشنبه",
+  };
+
+  const NETWORK_LABELS = {
+    youtube: "یوتیوب",
+    facebook: "فیسبوک",
+    telegram: "تلگرام",
+    googledrive: "گوگل درایو",
+  };
+
+  const NETWORK_ICONS = {
+    youtube: "▶",
+    facebook: "f",
+    telegram: "✈",
+    googledrive: "▣",
+  };
+
+  const CONNECTION_ICONS = {
+    googledrive: "▣",
+    github: "⌘",
+    youtube: "▶",
+    facebook: "f",
+    telegram: "✈",
+    gmail: "✉",
+  };
+
+  const AGENT_BADGES = {
+    manager: "م",
+    engineer: "ک",
+    cinema: "و",
+    social: "پ",
+    researcher: "ج",
+    writer: "ن",
+    archivist: "ف",
+  };
+
+  const CONNECTION_LABELS = {
+    googledrive: "گوگل درایو",
+    github: "گیت‌هاب",
+    youtube: "یوتیوب",
+    facebook: "فیسبوک",
+    telegram: "تلگرام",
+    gmail: "جیمیل",
+  };
+
+  const PRESETS = {
+    code: "یک پروژهٔ FastAPI ساده و کامل برای مدیریت یادداشت بساز؛ فایل‌های main.py، requirements.txt و README.md را در پوشه project ذخیره کن، وابستگی‌ها و قرارداد API را بررسی کن و سپس مخزن office-notes را در گیت‌هاب بساز و همهٔ فایل‌ها را آپلود کن.",
+    research: "آخرین خبرها و روندهای مهم هوش مصنوعی را جست‌وجو کن، منابع معتبر را بررسی کن و یک خلاصهٔ منبع‌دار و دقیق ارائه بده.",
+    message: "یک پیام کوتاه و حرفه‌ای برای همکارانم بنویس و آن را برایم آماده کن تا در تلگرام یا جیمیل ارسال شود.",
+  };
+
+  const SCHEDULE_TEMPLATES = {
+    video: {
+      name: "سریال روزانه",
+      time: "18:00",
+      days: [],
+      networks: ["youtube", "telegram", "googledrive"],
+      prompt: "یک ویدیوی سریالی کوتاه و مستند بساز، وضعیت پروژه را پیگیری کن و پس از آماده شدن، قسمت جدید را در یوتیوب و تلگرام منتشر کن. خلاصهٔ کار را در گوگل درایو بایگانی کن.",
+    },
+    telegram: {
+      name: "پیام روزانهٔ تلگرام",
+      time: "20:00",
+      days: [],
+      networks: ["telegram"],
+      prompt: "یک متن کوتاه و جذاب دربارهٔ موضوع روز بنویس و آن را در کانال تلگرام منتشر کن. اگر تصویر مرتبط لازم بود، یک تصویر بساز.",
+    },
+    drive: {
+      name: "بایگانی روزانه در درایو",
+      time: "23:30",
+      days: [],
+      networks: ["googledrive"],
+      prompt: "گزارش کوتاهی از کارهای امروز دفتر بنویس و فایل متنی آن را در گوگل درایو ذخیره کن.",
+    },
+  };
+
+  const WELCOME_HTML = `
+    <div class="chat-date">امروز · دفتر کار هوشمند</div>
+    <article class="bubble bubble-manager">
+      <span class="bubble-avatar" aria-hidden="true">🧭</span>
+      <div class="bubble-body">
+        <div class="bubble-meta"><strong>مدیر دفتر</strong><span>همین حالا</span></div>
+        <p>سلام رحمت‌الله. من مدیر دفتر هستم. دستورت را بنویس یا با میکروفون بگو؛ نقشه را می‌سازم و هفت کارمند را برای اجرا هماهنگ می‌کنم.</p>
+        <div class="bubble-suggestions">
+          <button type="button" data-chat-prompt="یک پروژهٔ FastAPI ساده بساز و در گیت‌هاب منتشر کن.">پروژهٔ گیت‌هاب</button>
+          <button type="button" data-chat-prompt="آخرین روندهای هوش مصنوعی را پژوهش کن و خلاصهٔ منبع‌دار بده.">پژوهش زنده</button>
+          <button type="button" data-chat-prompt="هر روز ساعت ۱۸ یک ویدیوی کوتاه بساز و در یوتیوب و تلگرام منتشر کن.">زمان‌بندی روزانه</button>
+        </div>
+      </div>
+    </article>`;
+
   // ------------------------------ helpers ------------------------------
 
   function toFa(value) {
-    return String(value).replace(/[0-9]/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
+    return String(value ?? "").replace(/[0-9]/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
   }
 
   function escapeHtml(value) {
@@ -119,425 +274,502 @@
     return escapeHtml(value).replace(/`/g, "&#96;");
   }
 
-  function truncate(value, limit) {
+  function truncate(value, max = 120) {
     const text = String(value ?? "");
-    return text.length > limit ? text.slice(0, limit - 1).trimEnd() + "…" : text;
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
   }
 
-  function fmtDuration(ms) {
-    const value = Number(ms || 0);
-    if (value <= 0) return "—";
-    if (value < 1000) return `${toFa(value)} میلی‌ثانیه`;
-    const seconds = value / 1000;
-    if (seconds < 60) return `${toFa(seconds.toFixed(seconds < 10 ? 1 : 0))} ثانیه`;
-    const minutes = Math.floor(seconds / 60);
-    const rest = Math.round(seconds % 60);
-    return `${toFa(minutes)}:${toFa(String(rest).padStart(2, "0"))} دقیقه`;
+  function uid(prefix = "id") {
+    state.chatSeq += 1;
+    return `${prefix}-${Date.now()}-${state.chatSeq}`;
   }
 
   function fmtDate(iso) {
-    if (!iso) return "";
+    if (!iso) return "—";
     const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return "";
+    if (Number.isNaN(date.getTime())) return "—";
     try {
       return date.toLocaleString("fa-IR", {
+        timeZone: "Asia/Tehran",
         month: "short",
         day: "numeric",
         hour: "2-digit",
         minute: "2-digit",
       });
     } catch {
-      return "";
+      return toFa(iso.replace("T", " ").slice(0, 16));
     }
   }
 
-  function agentMeta(id) {
-    return state.employeeMap.get(id) || {
-      id,
-      name: id,
-      role: "کارمند دفتر",
+  function fmtTehran(iso) {
+    if (!iso) return "—";
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return "—";
+    try {
+      return date.toLocaleString("fa-IR", {
+        timeZone: "Asia/Tehran",
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return fmtDate(iso);
+    }
+  }
+
+  function fmtDuration(ms) {
+    const value = Number(ms || 0);
+    if (!value) return "—";
+    if (value < 1000) return `${toFa(value)} میلی‌ثانیه`;
+    if (value < 60000) return `${toFa((value / 1000).toFixed(1))} ثانیه`;
+    return `${toFa(Math.round(value / 60000))} دقیقه`;
+  }
+
+  function statusPill(status, catalog) {
+    const info = catalog[status] || { label: status || "—", cls: "idle" };
+    return `<span class="status-pill status-${escapeAttr(info.cls)}">${escapeHtml(info.label)}</span>`;
+  }
+
+  function agentBadge(agentId) {
+    return AGENT_BADGES[agentId] || "•";
+  }
+
+  function agentMeta(agentId) {
+    return state.employeeMap.get(agentId) || FALLBACK_EMPLOYEES.find((item) => item.id === agentId) || {
+      id: agentId || "manager",
+      name: agentId || "کارمند دفتر",
+      role: "",
       emoji: "👤",
-      accent: "#e7c873",
+      accent: "#d9b45b",
     };
   }
 
-  function toolLabel(id) {
-    return state.toolMap.get(id)?.label || id;
+  function toolLabel(toolId) {
+    const tool = state.toolMap.get(toolId);
+    return tool?.label || toolId || "ابزار";
   }
 
-  function statusPill(status, map) {
-    const info = map[status] || { label: status || "نامشخص", cls: "idle" };
-    return `<span class="status-pill status-${info.cls}">${info.label}</span>`;
+  function daysLabel(days) {
+    if (!Array.isArray(days) || !days.length) return "هر روز";
+    return days.map((day) => DAY_LABELS[day] || String(day)).join("، ");
   }
 
-  async function api(path, { method = "GET", body } = {}) {
-    const response = await fetch(path, {
-      method,
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    let data = null;
-    try {
-      data = await response.json();
-    } catch {
-      data = null;
-    }
-    if (!response.ok) {
-      const detail = data && (data.detail !== undefined ? data.detail : data);
-      let message;
-      if (typeof detail === "string") {
-        message = detail;
-      } else if (detail && typeof detail === "object") {
-        message = detail.message || detail.detail || `خطای ${response.status}`;
-        if (detail.hint) message += ` — ${detail.hint}`;
-      } else {
-        message = `خطای ${response.status}`;
+  function networksLabel(networks) {
+    if (!Array.isArray(networks) || !networks.length) return "کانال‌های متصل";
+    return networks.map((network) => NETWORK_LABELS[network] || network).join("، ");
+  }
+
+  function renderMarkdown(source) {
+    const text = String(source ?? "");
+    if (!text.trim()) return "";
+    const lines = escapeHtml(text).split("\n");
+    const html = [];
+    let listType = "";
+    let inCode = false;
+    let codeLines = [];
+
+    const closeList = () => {
+      if (listType) {
+        html.push(`</${listType}>`);
+        listType = "";
       }
-      const error = new Error(message);
-      error.status = response.status;
-      error.data = data;
-      throw error;
-    }
-    return data;
+    };
+    const inline = (value) =>
+      value
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+        .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+
+    lines.forEach((line) => {
+      if (/^```/.test(line.trim())) {
+        closeList();
+        if (inCode) {
+          html.push(`<pre><code>${codeLines.join("\n")}</code></pre>`);
+          codeLines = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        return;
+      }
+      if (inCode) {
+        codeLines.push(line);
+        return;
+      }
+      if (!line.trim()) {
+        closeList();
+        return;
+      }
+      const heading = line.match(/^(#{1,3})\s+(.+)$/);
+      if (heading) {
+        closeList();
+        const level = heading[1].length;
+        html.push(`<h${level}>${inline(heading[2])}</h${level}>`);
+        return;
+      }
+      const unordered = line.match(/^\s*[-*]\s+(.+)$/);
+      if (unordered) {
+        if (listType !== "ul") {
+          closeList();
+          html.push("<ul>");
+          listType = "ul";
+        }
+        html.push(`<li>${inline(unordered[1])}</li>`);
+        return;
+      }
+      const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+      if (ordered) {
+        if (listType !== "ol") {
+          closeList();
+          html.push("<ol>");
+          listType = "ol";
+        }
+        html.push(`<li>${inline(ordered[1])}</li>`);
+        return;
+      }
+      closeList();
+      html.push(`<p>${inline(line)}</p>`);
+    });
+    closeList();
+    if (inCode && codeLines.length) html.push(`<pre><code>${codeLines.join("\n")}</code></pre>`);
+    return html.join("");
   }
 
-  function toast(message, type = "info", duration = 6000) {
+  async function api(path, options = {}) {
+    const { method = "GET", body, timeout = 30000 } = options;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeout);
+    try {
+      const response = await fetch(path, {
+        method,
+        headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      });
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+      if (!response.ok) {
+        const detail = data?.detail;
+        let message = "درخواست انجام نشد.";
+        if (typeof detail === "string") message = detail;
+        else if (Array.isArray(detail) && detail.length) message = detail[0]?.msg || message;
+        else if (data?.message) message = data.message;
+        const error = new Error(message);
+        error.status = response.status;
+        error.data = data;
+        throw error;
+      }
+      return data;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  function toast(message, type = "info", ms = 4200) {
     const node = document.createElement("div");
     node.className = `toast ${type}`;
     node.textContent = message;
     els.toasts.appendChild(node);
     window.setTimeout(() => {
-      node.classList.add("leaving");
-      window.setTimeout(() => node.remove(), 280);
-    }, duration);
+      node.style.opacity = "0";
+      node.style.transform = "translateY(8px)";
+      window.setTimeout(() => node.remove(), 220);
+    }, ms);
   }
 
-  // ----------------------------- markdown -----------------------------
-
-  function safeUrl(url) {
-    const value = String(url || "").trim();
-    if (/^(https?:\/\/|\/files\/|mailto:|#)/i.test(value)) return value;
-    return "";
+  function setOffice(kind) {
+    els.officeDot.className = `dot ${kind === "busy" ? "busy" : kind === "error" ? "error" : ""}`.trim();
+    els.officeText.textContent = kind === "busy" ? "در حال اجرا" : kind === "error" ? "خطا" : "آماده";
   }
 
-  function renderMarkdown(source) {
-    if (!source) return "";
-    let text = String(source).replace(/\r\n?/g, "\n");
-
-    const blocks = [];
-    const inlineCodes = [];
-    text = text.replace(/```[^\n]*\n?([\s\S]*?)```/g, (_match, code) => {
-      const token = `\u0000B${blocks.length}\u0000`;
-      blocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
-      return `\n${token}\n`;
-    });
-    text = text.replace(/```([^\n`]+)```/g, (_match, code) => {
-      const token = `\u0000I${inlineCodes.length}\u0000`;
-      inlineCodes.push(`<code>${escapeHtml(code)}</code>`);
-      return token;
-    });
-    text = escapeHtml(text);
-    text = text.replace(/`([^`\n]+)`/g, (_match, code) => {
-      const token = `\u0000I${inlineCodes.length}\u0000`;
-      inlineCodes.push(`<code>${code}</code>`);
-      return token;
-    });
-
-    text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, alt, url) => {
-      const safe = safeUrl(url);
-      if (!safe) return match;
-      return `<img src="${escapeAttr(safe)}" alt="${escapeAttr(alt)}" loading="lazy">`;
-    });
-
-    text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
-      const safe = safeUrl(url);
-      if (!safe) return label;
-      return `<a href="${escapeAttr(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-    });
-
-    const inline = (value) =>
-      value
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/__([^_]+)__/g, "<strong>$1</strong>")
-        .replace(/\*([^*\n]+)\*/g, "<em>$1</em>")
-        .replace(/~~([^~]+)~~/g, "<del>$1</del>");
-
-    const html = [];
-    const lines = text.split("\n");
-    let paragraph = [];
-    let list = null;
-
-    const flushParagraph = () => {
-      if (!paragraph.length) return;
-      html.push(`<p>${inline(paragraph.join("<br>"))}</p>`);
-      paragraph = [];
-    };
-    const flushList = () => {
-      if (!list) return;
-      html.push(`<${list.type}>${list.items.map((item) => `<li>${inline(item)}</li>`).join("")}</${list.type}>`);
-      list = null;
-    };
-    const flushAll = () => {
-      flushParagraph();
-      flushList();
-    };
-
-    for (const rawLine of lines) {
-      const line = rawLine.replace(/\s+$/, "");
-      if (!line.trim()) {
-        flushAll();
-        continue;
+  function setView(name, { updateHash = true } = {}) {
+    const allowed = ["home", "chat", "employees", "cinema", "scheduler", "stats", "settings"];
+    const target = allowed.includes(name) ? name : "home";
+    state.view = target;
+    $$(".view").forEach((view) => view.classList.toggle("is-active", view.dataset.view === target));
+    $$(".nav-link").forEach((link) => link.classList.toggle("is-active", link.dataset.nav === target));
+    if (updateHash) {
+      try {
+        window.history.replaceState(null, "", `#${target}`);
+      } catch {
+        /* ignore */
       }
-      if (/^\u0000B\d+\u0000$/.test(line.trim())) {
-        flushAll();
-        html.push(line.trim());
-        continue;
-      }
-      const heading = line.match(/^(#{1,6})\s+(.*)$/);
-      if (heading) {
-        flushAll();
-        const level = Math.min(heading[1].length + 1, 5);
-        html.push(`<h${level}>${inline(heading[2])}</h${level}>`);
-        continue;
-      }
-      if (/^(-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
-        flushAll();
-        html.push("<hr>");
-        continue;
-      }
-      const quote = line.match(/^>\s?(.*)$/);
-      if (quote) {
-        flushParagraph();
-        flushList();
-        const quoteLines = [quote[1]];
-        html.push(`<blockquote>${inline(quoteLines.join("<br>"))}</blockquote>`);
-        continue;
-      }
-      const unordered = line.match(/^\s*[-*+]\s+(.*)$/);
-      if (unordered) {
-        flushParagraph();
-        if (!list || list.type !== "ul") {
-          flushList();
-          list = { type: "ul", items: [] };
-        }
-        list.items.push(unordered[1]);
-        continue;
-      }
-      const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
-      if (ordered) {
-        flushParagraph();
-        if (!list || list.type !== "ol") {
-          flushList();
-          list = { type: "ol", items: [] };
-        }
-        list.items.push(ordered[1]);
-        continue;
-      }
-      flushList();
-      paragraph.push(line);
     }
-    flushAll();
-
-    let result = html.join("\n");
-    result = result.replace(/\u0000B(\d+)\u0000/g, (_m, index) => blocks[Number(index)] || "");
-    result = result.replace(/\u0000I(\d+)\u0000/g, (_m, index) => inlineCodes[Number(index)] || "");
-    return result;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (target === "stats") loadStats();
+    if (target === "employees") {
+      loadStats();
+      renderEmployeeGrid();
+      renderEmployeeTable();
+    }
+    if (target === "cinema") loadCinema();
+    if (target === "settings") loadStatus();
+    if (target === "chat") window.setTimeout(() => els.chatPrompt.focus(), 180);
   }
 
-  // ----------------------------- init -----------------------------
+  // ------------------------------ init ------------------------------
 
   async function init() {
     bindEvents();
+    initVoiceSupport();
+    const hash = window.location.hash.replace("#", "");
+    setView(hash || "home", { updateHash: false });
     const results = await Promise.allSettled([
       loadEmployees(),
       loadStatus(),
+      loadStats(),
       loadHistory(),
       loadSchedules(),
     ]);
     if (results.every((item) => item.status === "rejected")) {
-      toast("اتصال به سرور دفتر برقرار نشد. صفحه را دوباره بارگذاری کنید.", "error");
-    }
-    const lastTask = readStorage("office.lastTask");
-    if (lastTask) {
-      resumeTask(lastTask);
+      toast("اتصال به سرور دفتر برقرار نشد. صفحه را دوباره بارگذاری کنید.", "error", 8000);
     }
     window.setInterval(loadSchedules, 30000);
     window.setInterval(loadStatus, 60000);
-    window.addEventListener("focus", loadSchedules);
+    window.setInterval(loadStats, 45000);
+    window.addEventListener("hashchange", () => {
+      const next = window.location.hash.replace("#", "") || "home";
+      if (next !== state.view) setView(next, { updateHash: false });
+    });
   }
 
   function bindEvents() {
-    els.form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const prompt = els.prompt.value.trim();
-      if (!prompt) {
-        toast("اول دستورت را بنویس.", "error");
-        els.prompt.focus();
+    document.addEventListener("click", (event) => {
+      const nav = event.target.closest("[data-nav]");
+      if (nav) {
+        event.preventDefault();
+        const preset = nav.dataset.preset;
+        setView(nav.dataset.nav);
+        if (preset) applyPreset(preset);
         return;
       }
+      const chatPrompt = event.target.closest("[data-chat-prompt]");
+      if (chatPrompt) {
+        els.chatPrompt.value = chatPrompt.dataset.chatPrompt || "";
+        updateChatCount();
+        els.chatPrompt.focus();
+        return;
+      }
+      const speak = event.target.closest("[data-speak]");
+      if (speak) {
+        speakText(speak.dataset.speak || "");
+        return;
+      }
+      const connect = event.target.closest("[data-connect]");
+      if (connect && !connect.disabled) {
+        connectToolkit(connect.dataset.connect, connect);
+        return;
+      }
+      const task = event.target.closest("[data-task-id]");
+      if (task) {
+        setView("chat");
+        resumeTask(task.dataset.taskId);
+      }
+    });
+
+    els.homeForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const prompt = els.homePrompt.value.trim();
+      if (!prompt) {
+        toast("اول دستورت را بنویس یا با میکروفون بگو.", "error");
+        els.homePrompt.focus();
+        return;
+      }
+      els.homePrompt.value = "";
       startTask(prompt);
     });
 
-    els.prompt.addEventListener("input", updateCharCount);
-    els.prompt.addEventListener("keydown", (event) => {
+    els.chatForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const prompt = els.chatPrompt.value.trim();
+      if (!prompt) {
+        toast("پیام خالی است.", "error");
+        els.chatPrompt.focus();
+        return;
+      }
+      els.chatPrompt.value = "";
+      updateChatCount();
+      startTask(prompt);
+    });
+
+    els.chatPrompt.addEventListener("input", updateChatCount);
+    els.chatPrompt.addEventListener("keydown", (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         event.preventDefault();
-        els.form.requestSubmit();
+        els.chatForm.requestSubmit();
       }
     });
 
-    els.chips.addEventListener("click", (event) => {
-      const button = event.target.closest("button[data-prompt]");
-      if (!button) return;
-      els.prompt.value = button.dataset.prompt || "";
-      updateCharCount();
-      els.prompt.focus();
+    els.chatNew.addEventListener("click", () => {
+      if (state.busy) {
+        toast("یک کار در حال اجراست؛ اول آن را متوقف کنید.", "info");
+        return;
+      }
+      resetChat();
+      els.chatPrompt.focus();
     });
+
+    els.homeVoice.addEventListener("click", () =>
+      startVoice({
+        input: els.homePrompt,
+        form: els.homeForm,
+        status: els.homeVoiceStatus,
+        button: els.homeVoice,
+        label: "گفتگوی صوتی خانه",
+        autoSend: true,
+      })
+    );
+    els.chatVoice.addEventListener("click", () =>
+      startVoice({
+        input: els.chatPrompt,
+        form: els.chatForm,
+        status: els.voiceHint,
+        button: els.chatVoice,
+        label: "گفتگوی صوتی مدیر",
+        autoSend: true,
+      })
+    );
 
     els.cancelBtn.addEventListener("click", cancelTask);
-    els.refreshHistory.addEventListener("click", loadHistory);
-    els.history.addEventListener("click", (event) => {
-      const item = event.target.closest("[data-task-id]");
-      if (item) resumeTask(item.dataset.taskId);
+    els.employeesRefresh.addEventListener("click", () => {
+      loadStats();
+      loadEmployees();
+      toast("وضعیت کارمندان تازه شد.", "success");
     });
-    els.finalAnswer.addEventListener("click", (event) => {
-      const button = event.target.closest("[data-copy]");
-      if (!button) return;
-      const text = state.task?.final_answer || "";
-      navigator.clipboard.writeText(text).then(
-        () => toast("پاسخ نهایی کپی شد.", "success"),
-        () => toast("کپی کردن ممکن نشد.", "error")
-      );
+    els.statsRefresh.addEventListener("click", loadStats);
+    els.settingsRefresh.addEventListener("click", loadStatus);
+    els.cinemaRefresh.addEventListener("click", loadCinema);
+
+    els.cinemaForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const idea = els.cinemaPrompt.value.trim();
+      if (!idea) {
+        toast("ایدهٔ سریال را بنویس.", "error");
+        els.cinemaPrompt.focus();
+        return;
+      }
+      const episodes = els.cinemaEpisodes.value;
+      const seconds = els.cinemaSeconds.value;
+      const style = els.cinemaStyle.value.trim() || "سینمایی و مستند";
+      const aspect = els.cinemaAspect.value;
+      const prompt = `یک سریال ویدیویی ${toFa(episodes)} قسمتی دربارهٔ این ایده بساز: ${idea}\nطول هر قسمت حدود ${toFa(seconds)} ثانیه، سبک بصری ${style} و نسبت تصویر ${aspect}. پس از ساخت، وضعیت پروژه را پیگیری کن و در صورت آماده بودن، قسمت‌ها را برای انتشار در یوتیوب و تلگرام آماده کن.`;
+      startTask(prompt);
     });
-    els.connections.addEventListener("click", (event) => {
-      const button = event.target.closest("button[data-connect]");
-      if (!button || button.disabled) return;
-      connectToolkit(button.dataset.connect, button);
-    });
+
     bindSchedulerEvents();
-    updateCharCount();
+    updateChatCount();
+    renderNetworkPicker();
+    renderDayPicker();
   }
 
-  function bindSchedulerEvents() {
-    els.scheduleForm.addEventListener("submit", submitSchedule);
-    els.daysPicker.addEventListener("click", (event) => {
-      const button = event.target.closest("button[data-day]");
-      if (!button) return;
-      const day = Number(button.dataset.day);
-      if (state.selectedDays.has(day)) state.selectedDays.delete(day);
-      else state.selectedDays.add(day);
-      button.classList.toggle("active", state.selectedDays.has(day));
-    });
-    els.scheduleTemplates.addEventListener("click", (event) => {
-      const button = event.target.closest("button[data-template]");
-      if (!button) return;
-      applyScheduleTemplate(button.dataset.template);
-    });
-    els.scheduleList.addEventListener("click", onScheduleListClick);
+  function applyPreset(key) {
+    const prompt = PRESETS[key];
+    if (!prompt) return;
+    els.chatPrompt.value = prompt;
+    updateChatCount();
+    window.setTimeout(() => els.chatPrompt.focus(), 220);
   }
 
-  function updateCharCount() {
-    els.charCount.textContent = toFa(els.prompt.value.length);
+  function updateChatCount() {
+    els.chatCharCount.textContent = toFa(els.chatPrompt.value.length);
   }
 
-  function readStorage(key) {
-    try {
-      return window.localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  }
-
-  function writeStorage(key, value) {
-    try {
-      if (value) window.localStorage.setItem(key, value);
-      else window.localStorage.removeItem(key);
-    } catch {
-      /* storage may be unavailable */
-    }
-  }
-
-  // ----------------------------- data loading -----------------------------
+  // ------------------------------ data loading ------------------------------
 
   async function loadEmployees() {
     try {
       const data = await api("/api/employees");
       state.employees = data.employees || [];
       state.tools = data.tools || [];
-    } catch (error) {
+    } catch {
       state.employees = FALLBACK_EMPLOYEES;
       state.tools = [];
     }
     state.employeeMap = new Map(state.employees.map((item) => [item.id, item]));
     state.toolMap = new Map(state.tools.map((item) => [item.id, item]));
-    renderEmployees();
+    if (!state.employees.length) state.employees = FALLBACK_EMPLOYEES;
     els.toolCount.textContent = state.tools.length ? `${toFa(state.tools.length)} ابزار` : "—";
+    renderEmployeeGrid();
+    renderEmployeeTable();
+    renderEmployeeChart();
   }
 
   async function loadStatus() {
     try {
-      const status = await api("/api/status");
+      const status = await api("/api/status", { timeout: 25000 });
       state.status = status;
       renderStatus(status);
-    } catch (error) {
+      if (status.bamyan) renderCinemaStatus(status.bamyan);
+    } catch {
       els.modelText.textContent = "وضعیت نامشخص";
+      setOffice("error");
       els.llmSummary.textContent = "دردسترس نیست";
       els.llmSummary.className = "bad";
       els.composioSummary.textContent = "دردسترس نیست";
       els.composioSummary.className = "bad";
+      renderSettingsError();
+    }
+  }
+
+  async function loadStats() {
+    try {
+      state.stats = await api("/api/stats?days=7");
+      renderHome();
+      renderStats();
+      renderEmployeeGrid();
+      renderEmployeeTable();
+      renderEmployeeChart();
+    } catch {
+      /* keep previous snapshot */
     }
   }
 
   async function loadHistory() {
     try {
       const data = await api("/api/tasks?limit=20");
-      renderHistory(data.tasks || []);
+      state.history = data.tasks || [];
+      renderRecentTasks();
+      renderCinemaRecent();
+      renderHome();
     } catch {
       /* keep previous history */
     }
   }
 
-  // ----------------------------- rendering: side panel -----------------------------
-
-  function renderEmployees() {
-    els.employees.innerHTML = state.employees
-      .map(
-        (employee) => `
-        <div class="employee" data-agent="${employee.id}" style="--accent:${escapeAttr(employee.accent || "#e7c873")}" title="${escapeAttr(employee.tagline || employee.role || "")}">
-          <span class="employee-avatar" aria-hidden="true">${employee.emoji || "👤"}</span>
-          <div class="employee-info">
-            <strong>${escapeHtml(employee.name)}</strong>
-            <span>${escapeHtml(employee.role || "")}</span>
-          </div>
-          <div class="employee-state">
-            ${statusPill("idle", EMPLOYEE_STATUS)}
-            <span class="employee-activity"></span>
-          </div>
-        </div>`
-      )
-      .join("");
+  async function loadSchedules() {
+    try {
+      const data = await api("/api/schedules");
+      state.scheduler = data.scheduler || state.scheduler;
+      state.schedules = data.schedules || [];
+      renderSchedulerStatus();
+      renderScheduleList();
+      renderHome();
+    } catch {
+      /* keep last known scheduler state */
+    }
   }
 
-  function setEmployeeState(agentId, status, activity = "") {
-    const card = els.employees.querySelector(`.employee[data-agent="${agentId}"]`);
-    if (!card) return;
-    const info = EMPLOYEE_STATUS[status] || EMPLOYEE_STATUS.idle;
-    const pill = card.querySelector(".status-pill");
-    pill.className = `status-pill status-${info.cls}`;
-    pill.textContent = info.label;
-    card.classList.toggle("is-working", status === "working" || status === "planning");
-    const label = card.querySelector(".employee-activity");
-    if (label) label.textContent = activity ? truncate(activity, 34) : "";
+  async function loadCinema() {
+    try {
+      const data = await api("/api/cinema/status", { timeout: 25000 });
+      state.cinemaStatus = data.status || null;
+      renderCinemaStatus(state.cinemaStatus);
+    } catch (error) {
+      renderCinemaStatus({
+        reachable: false,
+        error: error.message || "ارتباط با استودیو برقرار نشد.",
+      });
+    }
   }
 
-  function resetEmployees() {
-    state.employees.forEach((employee) => setEmployeeState(employee.id, "idle"));
-  }
-
-  function setOffice(kind) {
-    els.officeDot.className = `dot ${kind}`;
-    els.officeText.textContent = kind === "busy" ? "در حال اجرا" : kind === "error" ? "خطا" : "آماده";
-  }
+  // ------------------------------ status ------------------------------
 
   function renderStatus(status) {
     const llm = status.llm || {};
@@ -547,8 +779,9 @@
     els.modelPill.title = llm.openrouter_configured
       ? `OpenRouter فعال است (${llm.openrouter_model})`
       : `مدل رایگان Pollinations (${llm.pollinations_model})؛ کلید OpenRouter تنظیم نشده است.`;
+    if (!state.busy) setOffice("idle");
 
-    els.llmSummary.textContent = `${provider}`;
+    els.llmSummary.textContent = provider;
     els.llmSummary.className = "good";
 
     const composio = status.composio || {};
@@ -574,95 +807,153 @@
       els.execSummary.className = "warn";
     }
 
-    renderConnections(composio);
-    renderComposioNote(composio);
-
     const bamyan = status.bamyan || {};
-    if (bamyan.reachable) {
-      els.bamyanSummary.textContent = bamyan.version ? `نسخهٔ ${toFa(bamyan.version)}` : "در دسترس";
-      els.bamyanSummary.className = "good";
-    } else {
-      els.bamyanSummary.textContent = "در دسترس نیست";
-      els.bamyanSummary.className = "bad";
-    }
-    renderSchedulerStatus(status.scheduler);
+    els.bamyanSummary.textContent = bamyan.reachable
+      ? bamyan.version
+        ? `نسخهٔ ${toFa(bamyan.version)}`
+        : "در دسترس"
+      : "در دسترس نیست";
+    els.bamyanSummary.className = bamyan.reachable ? "good" : "bad";
+
+    renderSchedulerStatus();
+    renderSettings(status);
   }
 
-  const CONNECTION_ICONS = {
-    googledrive: "📁",
-    github: "🐙",
-    youtube: "▶️",
-    facebook: "📘",
-    telegram: "✈️",
-    gmail: "✉️",
-  };
+  function serviceState(ok, warn = false) {
+    if (ok) return { cls: "good", label: "متصل است", dot: "" };
+    if (warn) return { cls: "warn", label: "نیاز به بررسی", dot: "warn" };
+    return { cls: "bad", label: "اتصال لازم است", dot: "bad" };
+  }
 
-  const CONNECTION_LABELS = {
-    googledrive: "گوگل درایو",
-    github: "گیت‌هاب",
-    youtube: "یوتیوب",
-    facebook: "فیسبوک",
-    telegram: "تلگرام",
-    gmail: "جیمیل",
-  };
-
-  function renderConnections(composio) {
+  function renderSettings(status) {
+    if (!status) {
+      renderSettingsError();
+      return;
+    }
+    const llm = status.llm || {};
+    const composio = status.composio || {};
+    const github = status.github || {};
+    const bamyan = status.bamyan || {};
     const connections = composio.connections || {};
+
+    const cards = [
+      {
+        icon: "⌘",
+        title: "GitHub",
+        note: github.configured
+          ? "توکن برای انتشار و آپلود پروژه آماده است."
+          : "برای انتشار پروژه، GITHUB_TOKEN یا Composio GitHub را وصل کنید.",
+        state: github.configured ? serviceState(true) : serviceState(false, true),
+      },
+      {
+        icon: "◈",
+        title: "Composio",
+        note: composio.configured
+          ? composio.reachable
+            ? "کلید فعال است و وضعیت حساب‌ها خوانده می‌شود."
+            : "کلید تنظیم شده اما سرویس در دسترس نیست."
+          : "کلید COMPOSIO_API_KEY تنظیم نشده است.",
+        state: composio.configured && composio.reachable ? serviceState(true) : serviceState(false, composio.configured),
+      },
+      {
+        icon: "◇",
+        title: "OpenRouter",
+        note: llm.openrouter_configured
+          ? `مدل ${llm.openrouter_model || "OpenRouter"} فعال است.`
+          : "کلید تنظیم نشده؛ مغز رایگان Pollinations فعال است.",
+        state: llm.openrouter_configured ? serviceState(true) : serviceState(false, true),
+      },
+      {
+        icon: "▣",
+        title: "Google Drive",
+        note: connections.googledrive?.connected ? "برای بایگانی فایل‌ها آماده است." : "حساب گوگل درایو را در Composio وصل کنید.",
+        state: connections.googledrive?.connected ? serviceState(true) : serviceState(false, composio.configured),
+      },
+      {
+        icon: "▶",
+        title: "YouTube",
+        note: connections.youtube?.connected ? "انتشار ویدیو در یوتیوب فعال است." : "برای انتشار ویدیو، اتصال یوتیوب لازم است.",
+        state: connections.youtube?.connected ? serviceState(true) : serviceState(false, composio.configured),
+      },
+      {
+        icon: "f",
+        title: "Facebook",
+        note: connections.facebook?.connected ? "انتشار پست در صفحهٔ فیسبوک فعال است." : "صفحهٔ فیسبوک را در Composio وصل کنید.",
+        state: connections.facebook?.connected ? serviceState(true) : serviceState(false, composio.configured),
+      },
+      {
+        icon: "✈",
+        title: "Telegram",
+        note: connections.telegram?.connected ? "ارسال پیام و انتشار در تلگرام فعال است." : "برای ارسال پیام، اتصال تلگرام لازم است.",
+        state: connections.telegram?.connected ? serviceState(true) : serviceState(false, composio.configured),
+      },
+    ];
+
+    els.settingsServices.innerHTML = cards
+      .map(
+        (card) => `
+        <article class="service-card">
+          <div class="service-card-head">
+            <span class="service-icon" aria-hidden="true">${card.icon}</span>
+            <h3>${escapeHtml(card.title)}</h3>
+          </div>
+          <p>${escapeHtml(card.note)}</p>
+          <span class="service-status ${card.state.cls}"><span class="dot ${card.state.dot}"></span>${card.state.label}</span>
+        </article>`
+      )
+      .join("");
+
     const order = ["googledrive", "github", "youtube", "facebook", "telegram", "gmail"];
-    els.connections.innerHTML = order
+    els.settingsConnections.innerHTML = order
       .map((slug) => {
-        const item = connections[slug] || {
-          toolkit: slug,
-          label: slug,
-          connected: false,
-          status: "",
-        };
-        const label = item.label || CONNECTION_LABELS[slug] || slug;
-        const statusText = item.connected
-          ? "متصل"
-          : composio.configured
-            ? "متصل نیست"
-            : "کلید تنظیم نشده";
-        const action = item.connected
-          ? `<button class="connection-action connected" type="button" disabled>متصل</button>`
-          : `<button class="connection-action" type="button" data-connect="${slug}">اتصال</button>`;
+        const item = connections[slug] || { connected: false, status: "" };
+        const label = CONNECTION_LABELS[slug] || slug;
+        const statusText = item.connected ? "متصل است" : composio.configured ? "اتصال لازم است" : "کلید تنظیم نشده";
         return `
-          <div class="connection">
-            <span class="connection-icon" aria-hidden="true">${CONNECTION_ICONS[slug] || "🔗"}</span>
-            <div class="connection-name">
-              <strong>${escapeHtml(label)}</strong>
-              <span>${escapeHtml(statusText)}</span>
-            </div>
-            ${action}
+          <div class="connection-row">
+            <span class="service-icon" aria-hidden="true">${CONNECTION_ICONS[slug] || "⌁"}</span>
+            <div><strong>${escapeHtml(label)}</strong><span>${escapeHtml(statusText)}</span></div>
+            ${
+              item.connected
+                ? '<button class="btn btn-ghost" type="button" disabled>متصل</button>'
+                : `<button class="btn btn-ghost" type="button" data-connect="${escapeAttr(slug)}">اتصال</button>`
+            }
           </div>`;
       })
       .join("");
+
+    const noteParts = [];
+    if (!composio.configured) {
+      noteParts.push("<strong>Composio تنظیم نشده است.</strong> کلید <code>COMPOSIO_API_KEY</code> را در Secrets بگذارید تا ابزارهای ابری فعال شوند.");
+    } else if (composio.execution_available === false) {
+      noteParts.push("<strong>اجرای ابزارها نیاز به مجوز دارد.</strong> در داشبورد Composio دسترسی <code>tool_execution</code> را روی write بگذارید و حساب‌های لازم را وصل کنید.");
+    } else if (composio.reachable) {
+      const missing = Object.values(connections).filter((item) => !item.connected);
+      if (missing.length) {
+        noteParts.push(`<strong>${toFa(missing.length)} اتصال ناقص است.</strong> ${escapeHtml(missing.map((item) => item.label || CONNECTION_LABELS[item.toolkit] || item.toolkit).join("، "))} را از همین صفحه یا داشبورد Composio وصل کنید.`);
+      } else {
+        noteParts.push("<strong>همهٔ اتصال‌های اصلی برقرارند.</strong> ابزارهای ابری آمادهٔ اجرا هستند.");
+      }
+    }
+    if (!llm.openrouter_configured) {
+      noteParts.push("مغز رایگان <strong>Pollinations</strong> فعال است؛ برای سرعت بیشتر می‌توانید <code>OPENROUTER_API_KEY</code> را تنظیم کنید.");
+    }
+    if (!bamyan.reachable) {
+      noteParts.push("استودیوی بامیان در دسترس نیست؛ ساخت ویدیو تا بیدار شدن سرویس ممکن است خطا بدهد.");
+    }
+    els.settingsNote.innerHTML = noteParts.join(" ") || "همهٔ سرویس‌های اصلی در وضعیت عادی هستند.";
+
+    els.toolCount.textContent = state.tools.length ? `${toFa(state.tools.length)} ابزار` : "—";
+    els.schedulerSummary.textContent = status.scheduler?.running
+      ? `${toFa(status.scheduler.enabled_jobs || 0)} فعال از ${toFa(status.scheduler.jobs || 0)}`
+      : "خاموش";
+    els.schedulerSummary.className = status.scheduler?.running ? "good" : "warn";
   }
 
-  function renderComposioNote(composio) {
-    if (!composio.configured) {
-      els.composioNote.hidden = false;
-      els.composioNote.innerHTML =
-        '<strong>Composio تنظیم نشده است.</strong> کلید <code>COMPOSIO_API_KEY</code> را در Secrets یا فایل .env بگذارید تا ابزارهای ابری (درایو، گیت‌هاب، یوتیوب، فیسبوک، تلگرام و جیمیل) فعال شوند.';
-      return;
-    }
-    if (composio.execution_available === false) {
-      els.composioNote.hidden = false;
-      const reason = composio.hint || "کلید Composio مجوز اجرای ابزار (tool_execution) ندارد.";
-      els.composioNote.innerHTML = `<strong>اجرای ابزارها محدود است.</strong> ${escapeHtml(reason)} <a href="${escapeAttr(composio.dashboard_url || "https://dashboard.composio.dev")}" target="_blank" rel="noopener noreferrer">داشبورد Composio</a>`;
-      return;
-    }
-    const connections = composio.connections || {};
-    const missing = Object.values(connections).filter((item) => !item.connected);
-    if (composio.reachable && missing.length) {
-      els.composioNote.hidden = false;
-      els.composioNote.innerHTML = `<strong>اتصال‌ها ناقص است.</strong> ${escapeHtml(
-        missing.map((item) => item.label).join("، ")
-      )} متصل نیست؛ دکمهٔ «اتصال» را بزنید. ابزارهای محلی جست‌وجو، فایل، بامیان سینما و زمان‌بند بدون این اتصال هم کار می‌کنند.`;
-      return;
-    }
-    els.composioNote.hidden = true;
-    els.composioNote.innerHTML = "";
+  function renderSettingsError() {
+    els.settingsServices.innerHTML = '<p class="muted">وضعیت سرویس‌ها در دسترس نیست. اتصال سرور را بررسی کنید.</p>';
+    els.settingsConnections.innerHTML = "";
+    els.settingsNote.textContent = "برای مشاهدهٔ وضعیت اتصال‌ها، سرور دفتر باید در دسترس باشد.";
   }
 
   async function connectToolkit(toolkit, button) {
@@ -670,7 +961,7 @@
     button.disabled = true;
     button.textContent = "در حال اتصال…";
     try {
-      const result = await api(`/api/connect/${toolkit}`, { method: "POST" });
+      const result = await api(`/api/connect/${toolkit}`, { method: "POST", timeout: 30000 });
       if (result.redirect_url) {
         window.open(result.redirect_url, "_blank", "noopener,noreferrer");
         toast("صفحهٔ اجازهٔ دسترسی باز شد. پس از تأیید، وضعیت را به‌روزرسانی کنید.", "info", 8000);
@@ -679,90 +970,573 @@
       }
       loadStatus();
     } catch (error) {
-      toast(error.message || "اتصال ممکن نشد.", "error", 9000);
+      toast(error.message || "اتصال ممکن نشد.", "error", 8000);
       button.disabled = false;
       button.textContent = previous;
     }
   }
 
-  function renderHistory(tasks) {
-    if (!tasks.length) {
-      els.history.innerHTML = '<p class="muted small">هنوز کاری ثبت نشده است.</p>';
-      return;
+  // ------------------------------ home ------------------------------
+
+  function renderHome() {
+    const stats = state.stats;
+    const tasks = stats?.tasks || {};
+    els.homeTasks.textContent = toFa(tasks.total ?? state.history.length ?? 0);
+    els.homeSuccess.textContent = `${toFa(tasks.success_rate ?? 0)}٪`;
+    els.homeEmployees.textContent = toFa(state.employees.length || 7);
+    els.homeSchedules.textContent = toFa(stats?.schedules?.enabled ?? state.scheduler?.enabled_jobs ?? 0);
+  }
+
+  // ------------------------------ employees ------------------------------
+
+  function employeeStatsMap() {
+    const map = new Map();
+    (state.stats?.employees || []).forEach((item) => map.set(item.agent_id, item));
+    return map;
+  }
+
+  function employeeProgress(employee, stats) {
+    const live = state.liveEmployees.get(employee.id);
+    if (live && (live.status === "working" || live.status === "planning")) {
+      return Math.max(4, Math.min(100, Number(live.progress || 0)));
     }
-    els.history.innerHTML = tasks
-      .map((task) => {
-        const info = TASK_STATUS[task.status] || { label: task.status, cls: "idle" };
+    const steps = Number(stats?.steps || 0);
+    const completed = Number(stats?.completed || 0);
+    if (!steps) return 0;
+    return Math.min(100, Math.round((completed / steps) * 100));
+  }
+
+  function renderEmployeeGrid() {
+    if (!els.employeeGrid) return;
+    const statsMap = employeeStatsMap();
+    els.employeeGrid.innerHTML = state.employees
+      .map((employee) => {
+        const stats = statsMap.get(employee.id) || { steps: 0, completed: 0, tools_ok: 0, tools_failed: 0 };
+        const live = state.liveEmployees.get(employee.id) || { status: "idle", activity: "" };
+        const info = EMPLOYEE_STATUS[live.status] || EMPLOYEE_STATUS.idle;
+        const progress = employeeProgress(employee, stats);
         return `
-          <button type="button" class="history-item ${task.id === state.taskId ? "is-active" : ""}" data-task-id="${task.id}">
-            <span class="history-prompt">${escapeHtml(truncate(task.prompt, 110))}</span>
-            <span class="history-meta">
-              <span class="status-pill status-${info.cls}">${info.label}</span>
-              <span>${escapeHtml(fmtDate(task.created_at))}</span>
-            </span>
-          </button>`;
+          <article class="employee-card ${live.status === "working" || live.status === "planning" ? "is-working" : ""} ${live.status === "error" ? "is-error" : ""}" data-employee="${escapeAttr(employee.id)}" style="--accent:${escapeAttr(employee.accent || "#d9b45b")}">
+            <div class="employee-card-top">
+              <span class="employee-avatar" aria-hidden="true">${agentBadge(employee.id)}</span>
+              <div><h3>${escapeHtml(employee.name)}</h3><span class="employee-card-role">${escapeHtml(employee.role || "")}</span></div>
+              <div class="employee-card-status">${statusPill(live.status, EMPLOYEE_STATUS)}</div>
+            </div>
+            <div class="employee-progress">
+              <div class="employee-progress-head"><span>پیشرفت</span><span>${toFa(progress)}٪</span></div>
+              <div class="employee-progress-track"><span class="employee-progress-fill" style="width:${progress}%"></span></div>
+            </div>
+            <div class="employee-card-activity">${escapeHtml(live.activity || (live.status === "idle" ? "آمادهٔ دریافت کار" : info.label))}</div>
+            <div class="employee-metrics">
+              <div><strong>${toFa(stats.steps || 0)}</strong><span>گام</span></div>
+              <div><strong>${toFa(stats.completed || 0)}</strong><span>کامل</span></div>
+              <div><strong>${toFa(stats.tools_ok || 0)}</strong><span>ابزار موفق</span></div>
+            </div>
+          </article>`;
       })
       .join("");
   }
 
-  // ----------------------------- task lifecycle -----------------------------
+  function renderEmployeeTable() {
+    if (!els.employeeTable) return;
+    const statsMap = employeeStatsMap();
+    els.employeeTable.innerHTML = state.employees
+      .map((employee) => {
+        const stats = statsMap.get(employee.id) || { steps: 0, completed: 0, tools_ok: 0, duration_ms: 0 };
+        const live = state.liveEmployees.get(employee.id) || { status: "idle" };
+        const avg = stats.steps ? Math.round((stats.duration_ms || 0) / stats.steps) : 0;
+        return `<tr>
+          <td><div class="agent-cell"><span class="employee-avatar" style="width:24px;height:24px;font-size:10px;border-radius:7px">${agentBadge(employee.id)}</span> <div><strong>${escapeHtml(employee.name)}</strong><span>${escapeHtml(employee.role || "")}</span></div></div></td>
+          <td>${toFa(stats.steps || 0)}</td>
+          <td>${toFa(stats.completed || 0)}</td>
+          <td>${toFa(stats.tools_ok || 0)}</td>
+          <td>${fmtDuration(avg)}</td>
+          <td>${statusPill(live.status, EMPLOYEE_STATUS)}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  function renderEmployeeChart() {
+    if (!els.employeeActivityChart) return;
+    const statsMap = employeeStatsMap();
+    const rows = state.employees.map((employee) => ({
+      employee,
+      steps: Number(statsMap.get(employee.id)?.steps || 0),
+    }));
+    const max = Math.max(3, ...rows.map((row) => row.steps));
+    const total = rows.reduce((sum, row) => sum + row.steps, 0);
+    els.employeeChartTotal.textContent = `${toFa(total)} گام`;
+    els.employeeActivityChart.innerHTML = rows
+      .map(({ employee, steps }) => {
+        const height = Math.max(2, Math.round((steps / max) * 100));
+        return `<div class="bar-col" title="${escapeAttr(employee.name)}: ${toFa(steps)} گام">
+          <span class="bar-value">${toFa(steps)}</span>
+          <div class="bar-track"><span class="bar-fill" style="height:${height}%"></span></div>
+          <span class="bar-label">${escapeHtml(truncate(employee.name, 14))}</span>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function setEmployeeLive(agentId, status, activity = "", progress = 0) {
+    if (!agentId) return;
+    state.liveEmployees.set(agentId, { status, activity, progress });
+    const card = document.querySelector(`.employee-card[data-employee="${agentId}"]`);
+    if (!card) {
+      renderEmployeeGrid();
+      renderEmployeeTable();
+      return;
+    }
+    const info = EMPLOYEE_STATUS[status] || EMPLOYEE_STATUS.idle;
+    const pill = card.querySelector(".status-pill");
+    if (pill) {
+      pill.className = `status-pill status-${info.cls}`;
+      pill.textContent = info.label;
+    }
+    card.classList.toggle("is-working", status === "working" || status === "planning");
+    card.classList.toggle("is-error", status === "error");
+    const activityNode = card.querySelector(".employee-card-activity");
+    if (activityNode) activityNode.textContent = activity || (status === "idle" ? "آمادهٔ دریافت کار" : info.label);
+    const fill = card.querySelector(".employee-progress-fill");
+    const label = card.querySelector(".employee-progress-head span:last-child");
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, progress))}%`;
+    if (label) label.textContent = `${toFa(Math.max(0, Math.min(100, progress)))}٪`;
+  }
+
+  function resetLiveEmployees() {
+    state.liveEmployees.clear();
+    renderEmployeeGrid();
+    renderEmployeeTable();
+  }
+
+  // ------------------------------ stats ------------------------------
+
+  function renderStats() {
+    const stats = state.stats;
+    const tasks = stats?.tasks || {};
+    const steps = stats?.steps || {};
+    const schedules = stats?.schedules || {};
+    els.kpiTasks.textContent = toFa(tasks.total || 0);
+    els.kpiSuccess.textContent = `${toFa(tasks.success_rate || 0)}٪`;
+    els.kpiSteps.textContent = toFa(steps.total || 0);
+    els.kpiSchedules.textContent = toFa(schedules.enabled || 0);
+
+    const daily = stats?.daily || [];
+    const maxDaily = Math.max(3, ...daily.map((day) => Number(day.total || 0)));
+    els.dailyChart.innerHTML = daily
+      .map((day) => {
+        const total = Number(day.total || 0);
+        const done = Number(day.completed || 0);
+        const height = Math.max(2, Math.round((total / maxDaily) * 100));
+        const doneHeight = Math.max(0, Math.round((done / maxDaily) * 100));
+        const date = new Date(`${day.date}T00:00:00Z`);
+        let label = day.date.slice(5).replace("-", "/");
+        try {
+          label = date.toLocaleDateString("fa-IR", { weekday: "short", timeZone: "UTC" });
+        } catch {
+          /* keep numeric label */
+        }
+        return `<div class="bar-col" title="${toFa(day.date)}: ${toFa(total)} کار">
+          <span class="bar-value">${toFa(total)}</span>
+          <div class="bar-track">
+            <span class="bar-fill" style="height:${height}%"></span>
+            <span class="bar-fill done" style="height:${doneHeight}%"></span>
+          </div>
+          <span class="bar-label">${escapeHtml(label)}</span>
+        </div>`;
+      })
+      .join("");
+
+    const rate = Math.max(0, Math.min(100, Number(tasks.success_rate || 0)));
+    els.successDonut.style.setProperty("--pct", `${rate}%`);
+    els.donutValue.textContent = `${toFa(rate)}٪`;
+
+    const employees = stats?.employees || [];
+    const maxSteps = Math.max(3, ...employees.map((item) => Number(item.steps || 0)));
+    els.statsEmployeeTotal.textContent = `${toFa(steps.total || 0)} گام`;
+    els.statsEmployees.innerHTML = employees.length
+      ? employees
+          .map((item) => {
+            const employee = agentMeta(item.agent_id);
+            const width = Math.round((Number(item.steps || 0) / maxSteps) * 100);
+            return `<div class="employee-stat-row">
+              <span class="employee-stat-name"><span class="employee-avatar" style="width:20px;height:20px;font-size:8px;border-radius:5px">${agentBadge(item.agent_id)}</span> ${escapeHtml(employee.name)}</span>
+              <div class="employee-stat-track"><span class="employee-stat-fill" style="width:${width}%"></span></div>
+              <span class="employee-stat-value">${toFa(item.steps || 0)}</span>
+            </div>`;
+          })
+          .join("")
+      : '<p class="muted small">هنوز گامی ثبت نشده است.</p>';
+
+    const tools = stats?.tools || [];
+    const maxTool = Math.max(1, ...tools.map((item) => Number(item.total || 0)));
+    els.toolStats.innerHTML = tools.length
+      ? tools
+          .map(
+            (item) => `<div class="tool-stat-row">
+              <span class="tool-stat-name" title="${escapeAttr(item.tool)}">${escapeHtml(toolLabel(item.tool))}</span>
+              <div class="tool-stat-track"><span class="tool-stat-fill" style="width:${Math.round((item.total / maxTool) * 100)}%"></span></div>
+              <span class="tool-stat-value">${toFa(item.ok || 0)}/${toFa(item.total || 0)}</span>
+            </div>`
+          )
+          .join("")
+      : '<p class="muted small">هنوز ابزاری اجرا نشده است.</p>';
+  }
+
+  function renderRecentTasks() {
+    if (!els.recentTasks) return;
+    const tasks = state.history.slice(0, 6);
+    els.recentTasks.innerHTML = tasks.length
+      ? tasks
+          .map((task) => {
+            const info = TASK_STATUS[task.status] || { label: task.status, cls: "idle" };
+            return `<button type="button" class="mini-item" data-task-id="${escapeAttr(task.id)}" style="text-align:right">
+              <span class="mini-item-icon">${task.status === "completed" ? "✓" : task.status === "failed" ? "!" : "◷"}</span>
+              <span class="mini-item-body"><strong>${escapeHtml(truncate(task.prompt, 95))}</strong><span>${statusPill(task.status, TASK_STATUS)} · ${escapeHtml(fmtDate(task.created_at))}</span></span>
+            </button>`;
+          })
+          .join("")
+      : '<p class="muted small">کاری ثبت نشده است.</p>';
+  }
+
+  // ------------------------------ cinema ------------------------------
+
+  function renderCinemaStatus(status) {
+    if (!els.cinemaStatusText) return;
+    const reachable = Boolean(status?.reachable);
+    els.cinemaSignal.className = `studio-signal ${reachable ? "is-online" : "is-offline"}`;
+    els.cinemaStatusText.textContent = reachable
+      ? `متصل است · ${status?.error ? "هشدار: " + status.error : "آمادهٔ ساخت و انتشار"}`
+      : `در دسترس نیست${status?.error ? " · " + status.error : ""}`;
+    els.cinemaVersion.textContent = status?.version ? toFa(status.version) : "—";
+    els.cinemaProjects.textContent = status?.projects !== undefined ? toFa(status.projects) : "—";
+    els.cinemaQueue.textContent = status?.queue !== undefined ? toFa(status.queue) : "—";
+  }
+
+  function renderCinemaRecent() {
+    if (!els.cinemaRecent) return;
+    const tasks = state.history
+      .filter((task) => /سریال|ویدیو|بامیان|یوتیوب|تلگرام/.test(task.prompt || ""))
+      .slice(0, 5);
+    els.cinemaRecent.innerHTML = tasks.length
+      ? tasks
+          .map((task) => {
+            const info = TASK_STATUS[task.status] || { label: task.status, cls: "idle" };
+            return `<button type="button" class="mini-item" data-task-id="${escapeAttr(task.id)}" style="text-align:right">
+              <span class="mini-item-icon">◉</span>
+              <span class="mini-item-body"><strong>${escapeHtml(truncate(task.prompt, 80))}</strong><span>${statusPill(task.status, TASK_STATUS)} · ${escapeHtml(fmtDate(task.created_at))}</span></span>
+            </button>`;
+          })
+          .join("")
+      : '<p class="muted small">هنوز پروژه‌ای در این نشست ثبت نشده است.</p>';
+  }
+
+  // ------------------------------ scheduler ------------------------------
+
+  function bindSchedulerEvents() {
+    els.scheduleForm.addEventListener("submit", submitSchedule);
+    els.daysPicker.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-day]");
+      if (!button) return;
+      const day = Number(button.dataset.day);
+      if (state.selectedDays.has(day)) state.selectedDays.delete(day);
+      else state.selectedDays.add(day);
+      renderDayPicker();
+    });
+    els.networkPicker.addEventListener("change", (event) => {
+      const input = event.target.closest("input[data-network]");
+      if (!input) return;
+      if (input.checked) state.selectedNetworks.add(input.value);
+      else state.selectedNetworks.delete(input.value);
+    });
+    els.scheduleTemplates.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-template]");
+      if (!button) return;
+      applyScheduleTemplate(button.dataset.template);
+    });
+    els.scheduleList.addEventListener("click", onScheduleListClick);
+  }
+
+  function renderDayPicker() {
+    if (!els.daysPicker) return;
+    $$("button[data-day]", els.daysPicker).forEach((button) => {
+      button.classList.toggle("is-active", state.selectedDays.has(Number(button.dataset.day)));
+    });
+  }
+
+  function renderNetworkPicker() {
+    if (!els.networkPicker) return;
+    $$("input[data-network]", els.networkPicker).forEach((input) => {
+      input.checked = state.selectedNetworks.has(input.value);
+    });
+  }
+
+  function applyScheduleTemplate(key) {
+    const template = SCHEDULE_TEMPLATES[key];
+    if (!template) return;
+    els.scheduleName.value = template.name;
+    els.scheduleTime.value = template.time;
+    els.schedulePrompt.value = template.prompt;
+    state.selectedDays = new Set(template.days);
+    state.selectedNetworks = new Set(template.networks);
+    els.scheduleEnabled.checked = true;
+    renderDayPicker();
+    renderNetworkPicker();
+  }
+
+  async function submitSchedule(event) {
+    event.preventDefault();
+    const name = els.scheduleName.value.trim();
+    const prompt = els.schedulePrompt.value.trim();
+    const time = els.scheduleTime.value.trim();
+    if (name.length < 2) return toast("نام زمان‌بندی را کامل بنویس.", "error");
+    if (prompt.length < 5) return toast("دستور زمان‌بندی خیلی کوتاه است.", "error");
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return toast("ساعت را به شکل ۱۸:۳۰ بنویس.", "error");
+    const button = els.scheduleForm.querySelector('button[type="submit"]');
+    if (button) button.disabled = true;
+    try {
+      await api("/api/schedules", {
+        method: "POST",
+        body: {
+          name,
+          prompt,
+          time,
+          days: [...state.selectedDays],
+          networks: [...state.selectedNetworks],
+          enabled: els.scheduleEnabled.checked,
+        },
+      });
+      els.scheduleForm.reset();
+      els.scheduleTime.value = "18:00";
+      els.scheduleEnabled.checked = true;
+      state.selectedDays.clear();
+      state.selectedNetworks.clear();
+      renderDayPicker();
+      renderNetworkPicker();
+      await loadSchedules();
+      toast("زمان‌بندی ثبت شد و در صف دفتر قرار گرفت.", "success");
+    } catch (error) {
+      toast(error.message || "ثبت زمان‌بندی ممکن نشد.", "error");
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  function renderSchedulerStatus() {
+    if (!els.schedulerPill) return;
+    const info = state.scheduler;
+    if (!info) {
+      els.schedulerPill.textContent = "نامشخص";
+      els.schedulerPill.className = "pill warn";
+      return;
+    }
+    const jobs = Number(info.jobs || 0);
+    els.schedulerPill.textContent = info.running ? `فعال · ${toFa(jobs)} کار` : "خاموش";
+    els.schedulerPill.className = `pill ${info.running ? "good" : "warn"}`;
+  }
+
+  function renderScheduleList() {
+    if (!els.scheduleList) return;
+    els.scheduleCount.textContent = toFa(state.schedules.length);
+    if (!state.schedules.length) {
+      els.scheduleList.innerHTML = '<p class="muted small">هنوز زمان‌بندی‌ای ثبت نشده است. یک ساعت و شبکه انتخاب کنید و اولین کار خودکار را بسازید.</p>';
+      return;
+    }
+    els.scheduleList.innerHTML = state.schedules
+      .map((schedule) => {
+        const networks = schedule.networks || [];
+        return `<article class="schedule-card ${schedule.enabled ? "" : "is-disabled"}">
+          <div class="schedule-card-top">
+            <div>
+              <h3>${escapeHtml(schedule.name)}</h3>
+              <div class="schedule-meta"><span>${escapeHtml(daysLabel(schedule.days))}</span><span>${escapeHtml(schedule.time_of_day)}</span><span>${schedule.enabled ? "فعال" : "غیرفعال"}</span></div>
+            </div>
+            <span class="schedule-time">${escapeHtml(schedule.time_of_day)}</span>
+          </div>
+          <p class="schedule-prompt">${escapeHtml(truncate(schedule.prompt, 150))}</p>
+          <div class="schedule-chips">${networks.length ? networks.map((network) => `<span class="schedule-chip">${NETWORK_ICONS[network] || "•"} ${escapeHtml(NETWORK_LABELS[network] || network)}</span>`).join("") : '<span class="schedule-chip">کانال‌های متصل</span>'}</div>
+          ${schedule.next_run_local ? `<div class="schedule-next">اجرای بعدی: ${escapeHtml(fmtTehran(schedule.next_run_local))}</div>` : ""}
+          <div class="schedule-actions">
+            <button type="button" data-schedule-action="run" data-id="${escapeAttr(schedule.id)}">اجرای فوری</button>
+            <button type="button" data-schedule-action="toggle" data-id="${escapeAttr(schedule.id)}">${schedule.enabled ? "غیرفعال" : "فعال"}</button>
+            <button type="button" class="danger" data-schedule-action="delete" data-id="${escapeAttr(schedule.id)}">حذف</button>
+          </div>
+        </article>`;
+      })
+      .join("");
+  }
+
+  async function onScheduleListClick(event) {
+    const button = event.target.closest("[data-schedule-action]");
+    if (!button) return;
+    const schedule = state.schedules.find((item) => item.id === button.dataset.id);
+    if (!schedule) return;
+    button.disabled = true;
+    try {
+      if (button.dataset.scheduleAction === "run") {
+        const result = await api(`/api/schedules/${schedule.id}/run`, { method: "POST", timeout: 30000 });
+        toast("کار زمان‌بندی‌شده به دفتر سپرده شد.", "success");
+        if (result.task?.id) {
+          setView("chat");
+          await resumeTask(result.task.id);
+        }
+      } else if (button.dataset.scheduleAction === "toggle") {
+        await api(`/api/schedules/${schedule.id}`, {
+          method: "PATCH",
+          body: { enabled: !schedule.enabled },
+        });
+        toast(schedule.enabled ? "زمان‌بندی غیرفعال شد." : "زمان‌بندی فعال شد.", "success");
+      } else if (button.dataset.scheduleAction === "delete") {
+        if (!window.confirm(`«${schedule.name}» حذف شود؟`)) return;
+        await api(`/api/schedules/${schedule.id}`, { method: "DELETE" });
+        toast("زمان‌بندی حذف شد.", "success");
+      }
+      await loadSchedules();
+    } catch (error) {
+      toast(error.message || "عملیات زمان‌بندی ممکن نشد.", "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  // ------------------------------ chat / tasks ------------------------------
+
+  function scrollChat() {
+    els.chatStream.scrollTo({ top: els.chatStream.scrollHeight, behavior: "smooth" });
+  }
+
+  function typingHtml() {
+    return '<span class="typing" aria-label="در حال نوشتن"><i></i><i></i><i></i></span>';
+  }
+
+  function appendBubble(role, content, { id = "", pending = false } = {}) {
+    const bubble = document.createElement("article");
+    bubble.className = `bubble bubble-${role}`;
+    const bubbleId = id || uid("bubble");
+    bubble.dataset.bubbleId = bubbleId;
+    if (pending) bubble.dataset.pending = "true";
+    const avatar = role === "manager" ? "م" : "ر";
+    const name = role === "manager" ? "مدیر دفتر" : "شما";
+    bubble.innerHTML = `
+      <span class="bubble-avatar" aria-hidden="true">${avatar}</span>
+      <div class="bubble-body">
+        <div class="bubble-meta"><strong>${name}</strong><span>${fmtClock()}</span></div>
+        <div class="bubble-content">${content}</div>
+      </div>`;
+    els.chatStream.appendChild(bubble);
+    scrollChat();
+    return bubbleId;
+  }
+
+  function updateBubble(id, content, { pending = false } = {}) {
+    if (!id) return;
+    const bubble = els.chatStream.querySelector(`[data-bubble-id="${id}"]`);
+    if (!bubble) return;
+    const body = bubble.querySelector(".bubble-content");
+    if (body) body.innerHTML = content;
+    if (pending) bubble.dataset.pending = "true";
+    else delete bubble.dataset.pending;
+    scrollChat();
+  }
+
+  function fmtClock() {
+    try {
+      return new Date().toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" });
+    } catch {
+      return "همین حالا";
+    }
+  }
+
+  function resetChat() {
+    closeStream();
+    els.chatStream.innerHTML = WELCOME_HTML;
+    els.chatError.hidden = true;
+    els.chatError.textContent = "";
+    state.taskId = null;
+    state.task = null;
+    state.done = false;
+    state.pendingBubbleId = "";
+    resetTaskUI("");
+    resetLiveEmployees();
+    setOffice("idle");
+    els.chatManagerStatus.textContent = "آمادهٔ شنیدن دستور";
+  }
+
+  function resetTaskUI(prompt) {
+    state.plan = null;
+    state.steps.clear();
+    state.done = false;
+    els.chatError.hidden = true;
+    els.chatError.textContent = "";
+    els.taskEcho.hidden = !prompt;
+    els.taskEcho.textContent = prompt || "";
+    els.planList.innerHTML = '<p class="muted small">نقشهٔ مدیر پس از شروع کار اینجا نمایش داده می‌شود.</p>';
+    els.timeline.innerHTML = '<p class="muted small">هنوز گامی اجرا نشده است.</p>';
+    els.stepCount.textContent = "۰ گام";
+    els.cancelBtn.hidden = true;
+    setProgress(0, "در انتظار دستور");
+    els.chatManagerStatus.textContent = "در حال آماده‌سازی…";
+    els.chatLiveDot.classList.remove("is-busy");
+  }
+
+  function setProgress(percent, label, mode = "running") {
+    const value = Math.max(0, Math.min(100, Math.round(percent)));
+    els.progressFill.style.width = `${value}%`;
+    els.progressPercent.textContent = `${toFa(value)}٪`;
+    els.progressLabel.textContent = label;
+    els.progressTrack.setAttribute("aria-valuenow", String(value));
+    const panel = els.progressTrack.closest(".progress-panel");
+    if (panel) {
+      panel.classList.toggle("is-error", mode === "error");
+      panel.classList.toggle("is-done", mode === "done");
+    }
+  }
+
+  function setBusy(busy) {
+    state.busy = busy;
+    els.chatSend.disabled = busy;
+    els.cancelBtn.hidden = !busy;
+    els.chatLiveDot.classList.toggle("is-busy", busy);
+    if (busy) els.chatManagerStatus.textContent = "در حال هماهنگی کارمندان…";
+  }
 
   async function startTask(prompt) {
     if (state.busy) {
       toast("یک کار در حال اجراست؛ اول آن را متوقف کنید.", "info");
       return;
     }
-    resetTaskUI(prompt);
+    const clean = String(prompt || "").trim();
+    if (!clean) return;
+    setView("chat");
+    state.taskId = null;
+    state.task = null;
+    state.done = false;
+    resetLiveEmployees();
+    appendBubble("user", escapeHtml(clean).replace(/\n/g, "<br>"));
+    state.pendingBubbleId = appendBubble("manager", typingHtml(), { pending: true });
+    resetTaskUI(clean);
     setBusy(true);
     setOffice("busy");
-    els.liveDot.classList.add("active");
-    setEmployeeState("manager", "planning", "ساخت نقشهٔ اجرا");
-    els.liveMeta.textContent = "مدیر دفتر در حال برنامه‌ریزی است…";
-
+    setProgress(5, "مدیر دفتر در حال ساخت نقشه…");
+    setEmployeeLive("manager", "planning", "ساخت نقشهٔ اجرا", 8);
     try {
-      const result = await api("/api/tasks", { method: "POST", body: { prompt } });
+      const result = await api("/api/tasks", { method: "POST", body: { prompt: clean } });
       state.taskId = result.task_id;
       state.task = result.task;
+      state.done = false;
       writeStorage("office.lastTask", state.taskId);
+      setProgress(10, "کار ثبت شد؛ اتصال به جریان زنده…");
       watchTask(state.taskId);
       loadHistory();
-      if (window.innerWidth < 1020) {
-        els.livePanel.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
     } catch (error) {
       setBusy(false);
       setOffice("error");
-      els.liveDot.classList.remove("active");
-      showTaskError(error.message || "ثبت کار ممکن نشد.");
+      setProgress(0, error.message || "ثبت کار ممکن نشد.", "error");
+      updateBubble(state.pendingBubbleId, `<p>${escapeHtml(error.message || "ثبت کار ممکن نشد.")}</p>`);
+      showChatError(error.message || "ثبت کار ممکن نشد.");
       toast(error.message || "ثبت کار ممکن نشد.", "error");
     }
-  }
-
-  function resetTaskUI(prompt) {
-    state.done = false;
-    state.plan = null;
-    state.steps.clear();
-    els.emptyState.hidden = true;
-    els.finalAnswer.hidden = true;
-    els.finalAnswer.innerHTML = "";
-    els.taskError.hidden = true;
-    els.taskError.textContent = "";
-    els.planBox.hidden = true;
-    els.planBox.innerHTML = "";
-    els.timeline.innerHTML = "";
-    els.taskEcho.hidden = false;
-    els.taskEcho.textContent = prompt;
-    els.liveMeta.textContent = "در حال شروع…";
-    els.cancelBtn.hidden = false;
-    resetEmployees();
-    updateCharCount();
-  }
-
-  function setBusy(busy) {
-    state.busy = busy;
-    els.sendBtn.disabled = busy;
-    const label = els.sendBtn.querySelector("span");
-    if (label) label.textContent = busy ? "در حال اجرا…" : "شروع کار";
   }
 
   function closeStream() {
@@ -778,8 +1552,7 @@
     state.stream = stream;
     stream.onmessage = (event) => {
       try {
-        const payload = JSON.parse(event.data);
-        handleEvent(payload);
+        handleEvent(JSON.parse(event.data));
       } catch {
         /* ignore malformed frames */
       }
@@ -789,81 +1562,58 @@
         stream.close();
         return;
       }
-      els.liveMeta.textContent = "اتصال قطع شد؛ تلاش دوباره…";
+      els.chatManagerStatus.textContent = "اتصال قطع شد؛ تلاش دوباره…";
     };
   }
 
   function handleEvent(payload) {
     const type = payload.type || "";
     const data = payload.data || {};
-
-    switch (type) {
-      case "snapshot": {
-        applySnapshot(data);
-        break;
+    if (type === "snapshot") {
+      applySnapshot(data);
+      return;
+    }
+    if (type === "task.created" || type === "task.updated") {
+      if (data.task) state.task = data.task;
+      return;
+    }
+    if (type === "plan.created") {
+      state.plan = data.plan || state.plan;
+      renderPlan();
+      const count = state.plan?.steps?.length || 0;
+      setProgress(16, `نقشه آماده شد؛ ${toFa(count)} گام در انتظار اجرا`);
+      updateBubble(
+        state.pendingBubbleId,
+        `<p><strong>نقشهٔ اجرا آماده شد.</strong> ${escapeHtml(state.plan?.summary || "کارمندان به ترتیب وارد عمل می‌شوند.")}</p><div class="bubble-suggestions">${(state.plan?.steps || []).map((step) => `<span class="schedule-chip">${toFa(step.index)} · ${escapeHtml(step.title)}</span>`).join("")}</div>`,
+        { pending: true }
+      );
+      setEmployeeLive("manager", "working", "هماهنگی گام‌ها", 16);
+      return;
+    }
+    if (type === "step.started" || type === "step.tool" || type === "step.completed" || type === "step.failed") {
+      const step = data.step;
+      if (!step) return;
+      state.steps.set(step.id, step);
+      renderTimeline();
+      const total = state.plan?.steps?.length || Math.max(state.steps.size, 1);
+      const completed = [...state.steps.values()].filter((item) => item.status === "completed").length;
+      const progress = 18 + Math.round((completed / Math.max(total, 1)) * 70);
+      if (type === "step.started") {
+        setProgress(progress, `گام ${toFa(step.idx)} از ${toFa(total)} · ${agentMeta(step.agent_id).name} در حال کار`);
+        setEmployeeLive(step.agent_id, "working", step.title || "در حال کار", progress);
+        setEmployeeLive("manager", "working", "هماهنگی گام‌ها", progress);
+        els.chatManagerStatus.textContent = `${agentMeta(step.agent_id).name} در حال کار است…`;
+      } else if (type === "step.completed") {
+        setProgress(progress, `گام ${toFa(step.idx)} کامل شد؛ ادامهٔ مسیر…`);
+        setEmployeeLive(step.agent_id, "done", step.title || "انجام شد", 100);
+      } else if (type === "step.failed") {
+        setProgress(progress, `گام ${toFa(step.idx)} با خطا مواجه شد`, "error");
+        setEmployeeLive(step.agent_id, "error", step.error || "خطا", progress);
       }
-      case "task.created":
-      case "task.updated": {
-        if (data.task) {
-          state.task = data.task;
-          if (data.task.summary) els.liveMeta.textContent = "در حال اجرا…";
-        }
-        break;
-      }
-      case "plan.created": {
-        state.plan = data.plan;
-        renderPlan(data.plan);
-        setEmployeeState("manager", "working", "هماهنگی گام‌ها");
-        break;
-      }
-      case "step.started": {
-        const step = data.step;
-        if (!step) break;
-        state.steps.set(step.id, step);
-        upsertStepCard(step);
-        markPlanStep(step.idx, "active");
-        const employee = agentMeta(step.agent_id);
-        setEmployeeState(step.agent_id, "working", step.title || "در حال کار");
-        setEmployeeState("manager", "working", "هماهنگی گام‌ها");
-        const total = state.plan?.steps?.length || state.steps.size;
-        els.liveMeta.textContent = `گام ${toFa(step.idx)} از ${toFa(total)} · ${employee.name}`;
-        break;
-      }
-      case "step.tool": {
-        const step = data.step;
-        if (!step) break;
-        state.steps.set(step.id, step);
-        upsertStepCard(step);
-        break;
-      }
-      case "step.completed": {
-        const step = data.step;
-        if (!step) break;
-        state.steps.set(step.id, step);
-        upsertStepCard(step);
-        markPlanStep(step.idx, "done");
-        setEmployeeState(step.agent_id, "done", step.title || "انجام شد");
-        break;
-      }
-      case "step.failed": {
-        const step = data.step;
-        if (!step) break;
-        state.steps.set(step.id, step);
-        upsertStepCard(step);
-        setEmployeeState(step.agent_id, "error", data.error || step.error || "خطا");
-        break;
-      }
-      case "task.completed": {
-        finishTask(data.task, data.steps || []);
-        break;
-      }
-      case "task.failed":
-      case "task.cancelled": {
-        finishTask(data.task, data.steps || []);
-        break;
-      }
-      default:
-        break;
+      return;
+    }
+    if (type === "task.completed" || type === "task.failed" || type === "task.cancelled") {
+      finishTask(data.task, data.steps || []);
     }
   }
 
@@ -873,139 +1623,66 @@
     state.task = task;
     state.taskId = task.id;
     state.plan = task.plan || state.plan || null;
-    els.emptyState.hidden = true;
+    state.steps.clear();
+    (data.steps || []).slice().sort((a, b) => a.idx - b.idx).forEach((step) => state.steps.set(step.id, step));
+    renderPlan();
+    renderTimeline();
     els.taskEcho.hidden = false;
     els.taskEcho.textContent = task.prompt || "";
-    els.planBox.hidden = !state.plan;
-    if (state.plan) renderPlan(state.plan);
-
-    state.steps.clear();
-    els.timeline.innerHTML = "";
-    const steps = (data.steps || []).slice().sort((a, b) => a.idx - b.idx);
-    steps.forEach((step) => {
-      state.steps.set(step.id, step);
-      upsertStepCard(step);
+    (data.steps || []).forEach((step) => {
+      if (step.status === "running") setEmployeeLive(step.agent_id, "working", step.title || "در حال کار", 40);
+      else if (step.status === "completed") setEmployeeLive(step.agent_id, "done", step.title || "انجام شد", 100);
+      else if (step.status === "failed") setEmployeeLive(step.agent_id, "error", step.error || "خطا", 40);
     });
-    steps.forEach((step) => {
-      markPlanStep(step.idx, step.status === "completed" ? "done" : step.status === "running" ? "active" : "");
-      if (step.status === "completed") {
-        setEmployeeState(step.agent_id, "done", step.title || "انجام شد");
-      } else if (step.status === "running") {
-        setEmployeeState(step.agent_id, "working", step.title || "در حال کار");
-      } else if (step.status === "failed") {
-        setEmployeeState(step.agent_id, "error", step.error || "خطا");
-      }
-    });
-
-    if (task.status === "completed" || task.status === "failed" || task.status === "cancelled") {
-      finishTask(task, steps);
+    if (["completed", "failed", "cancelled"].includes(task.status)) {
+      finishTask(task, data.steps || []);
       return;
     }
-
     setBusy(true);
-    els.cancelBtn.hidden = false;
     setOffice("busy");
-    els.liveDot.classList.add("active");
-    setEmployeeState("manager", "working", "هماهنگی گام‌ها");
-    els.liveMeta.textContent = task.status === "queued" ? "در انتظار شروع…" : "در حال اجرا…";
+    const total = state.plan?.steps?.length || state.steps.size || 1;
+    const done = [...state.steps.values()].filter((item) => item.status === "completed").length;
+    setProgress(18 + Math.round((done / total) * 70), task.status === "queued" ? "در نوبت شروع…" : "در حال اجرا…");
   }
 
-  function renderPlan(plan) {
-    if (!plan || !Array.isArray(plan.steps) || !plan.steps.length) {
-      els.planBox.hidden = true;
+  function renderPlan() {
+    if (!state.plan?.steps?.length) {
+      els.planList.innerHTML = '<p class="muted small">نقشهٔ مدیر پس از شروع کار اینجا نمایش داده می‌شود.</p>';
       return;
     }
-    els.planBox.hidden = false;
-    const steps = plan.steps
-      .map(
-        (step) => `
-        <span class="plan-step" data-index="${step.index}">
-          <span class="num">${toFa(step.index)}</span>
-          <span>${escapeHtml(step.title)}</span>
-        </span>`
-      )
+    els.planList.innerHTML = state.plan.steps
+      .map((step) => {
+        const stored = [...state.steps.values()].find((item) => item.idx === step.index);
+        const mode = stored?.status === "completed" ? "is-done" : stored?.status === "failed" ? "is-error" : stored?.status === "running" ? "is-active" : "";
+        return `<div class="plan-item ${mode}"><span class="plan-index">${toFa(step.index)}</span><span>${escapeHtml(step.title)}</span></div>`;
+      })
       .join("");
-    els.planBox.innerHTML = `
-      <div class="plan-head">
-        <strong>نقشهٔ مدیر دفتر</strong>
-        <span>${toFa(plan.steps.length)} گام</span>
-      </div>
-      <p class="plan-summary">${escapeHtml(plan.summary || "اجرای مرحله‌به‌مرحلهٔ درخواست")}</p>
-      <div class="plan-steps">${steps}</div>`;
   }
 
-  function markPlanStep(index, mode) {
-    const node = els.planBox.querySelector(`.plan-step[data-index="${index}"]`);
-    if (!node) return;
-    if (mode) node.classList.add(mode);
-    if (mode === "done") node.classList.remove("active");
-    if (mode === "active") node.classList.remove("done");
-  }
-
-  function upsertStepCard(step) {
-    let card = els.timeline.querySelector(`.step[data-step-id="${step.id}"]`);
-    if (!card) {
-      card = document.createElement("article");
-      card.className = "step";
-      card.dataset.stepId = step.id;
-      card.innerHTML = '<div class="step-rail"><span class="step-avatar"></span></div><div class="step-card"></div>';
-      els.timeline.appendChild(card);
+  function renderTimeline() {
+    const steps = [...state.steps.values()].sort((a, b) => a.idx - b.idx);
+    els.stepCount.textContent = `${toFa(steps.length)} گام`;
+    if (!steps.length) {
+      els.timeline.innerHTML = '<p class="muted small">هنوز گامی اجرا نشده است.</p>';
+      return;
     }
-    const employee = agentMeta(step.agent_id);
-    card.style.setProperty("--accent", employee.accent || "#e7c873");
-    card.classList.toggle("is-running", step.status === "running");
-    card.dataset.agent = step.agent_id;
-
-    const avatar = card.querySelector(".step-avatar");
-    avatar.textContent = employee.emoji || "👤";
-    avatar.title = employee.name;
-
-    const body = card.querySelector(".step-card");
-    const status = STEP_STATUS[step.status] || STEP_STATUS.pending;
-    const toolBox = renderToolBox(step);
-    const report = step.report
-      ? `<div class="step-report markdown">${renderMarkdown(step.report)}</div>`
-      : step.status === "running"
-        ? '<div class="step-thinking"><span class="dots"><span></span><span></span><span></span></span> در حال نوشتن گزارش…</div>'
-        : "";
-    const footParts = [`گام ${toFa(step.idx)}`];
-    if (step.duration_ms) footParts.push(fmtDuration(step.duration_ms));
-    if (step.status === "failed" && step.error) footParts.push("اجرا ناتمام");
-
-    body.innerHTML = `
-      <header class="step-head">
-        <div class="step-who">
-          <strong>${escapeHtml(employee.name)}</strong>
-          <span>${escapeHtml(step.title || step.instruction || "")}</span>
-        </div>
-        ${statusPill(step.status, STEP_STATUS)}
-      </header>
-      ${toolBox}
-      ${report}
-      <footer class="step-foot">${footParts
-        .map((part) => `<span>${escapeHtml(part)}</span>`)
-        .join('<span class="sep"></span>')}</footer>`;
-  }
-
-  function renderToolBox(step) {
-    if (!step.tool) return "";
-    const failed = step.tool_ok === false;
-    const finished = step.tool_ok === true || failed;
-    const stateText = failed ? "اجرا نشد" : step.tool_ok === true ? "اجرا شد" : "در حال اجرا";
-    const summary = step.tool_summary || (failed ? "ابزار خطا داد." : "در انتظار نتیجه…");
-    const detail = step.tool_detail
-      ? `<details><summary>مشاهدهٔ خروجی ابزار</summary><pre>${escapeHtml(step.tool_detail)}</pre></details>`
-      : "";
-    return `
-      <div class="tool-box ${failed ? "failed" : ""}">
-        <div class="tool-box-head">
-          <span class="tool-icon" aria-hidden="true">${failed ? "!" : "⚙"}</span>
-          <strong>${escapeHtml(toolLabel(step.tool))}</strong>
-          <span class="tool-state">${finished ? stateText : "در حال اجرا"}</span>
-        </div>
-        <div class="tool-summary">${escapeHtml(summary)}</div>
-        ${detail}
-      </div>`;
+    els.timeline.innerHTML = steps
+      .map((step) => {
+        const employee = agentMeta(step.agent_id);
+        const info = STEP_STATUS[step.status] || STEP_STATUS.pending;
+        const tool = step.tool ? `<div class="timeline-tool">⚙ ${escapeHtml(toolLabel(step.tool))}${step.tool_ok === false ? " · ناموفق" : step.tool_ok === true ? " · اجرا شد" : ""}</div>` : "";
+        return `<article class="timeline-step ${step.status === "running" ? "is-running" : ""}">
+          <div class="timeline-step-head">
+            <div class="timeline-step-who"><span class="employee-avatar" style="width:22px;height:22px;font-size:9px;border-radius:6px">${agentBadge(step.agent_id)}</span> <strong>${escapeHtml(employee.name)}</strong><span>${toFa(step.idx)}</span></div>
+            <span class="status-pill status-${info.cls}">${escapeHtml(info.label)}</span>
+          </div>
+          <p class="timeline-step-title">${escapeHtml(step.title || step.instruction || "")}</p>
+          ${tool}
+          ${step.report ? `<p class="timeline-step-report">${escapeHtml(truncate(step.report, 130))}</p>` : ""}
+          <div class="timeline-step-foot">${step.duration_ms ? `<span>${fmtDuration(step.duration_ms)}</span>` : ""}${step.error ? `<span>${escapeHtml(truncate(step.error, 80))}</span>` : ""}</div>
+        </article>`;
+      })
+      .join("");
   }
 
   function finishTask(task, steps = []) {
@@ -1015,65 +1692,40 @@
     state.done = true;
     closeStream();
     setBusy(false);
-    els.cancelBtn.hidden = true;
-    els.liveDot.classList.remove("active");
-
-    if (steps.length) {
-      state.steps.clear();
-      els.timeline.innerHTML = "";
-      steps
-        .slice()
-        .sort((a, b) => a.idx - b.idx)
-        .forEach((step) => {
-          state.steps.set(step.id, step);
-          upsertStepCard(step);
-        });
-    }
+    state.steps.clear();
+    (steps || []).slice().sort((a, b) => a.idx - b.idx).forEach((step) => state.steps.set(step.id, step));
+    renderPlan();
+    renderTimeline();
 
     if (task.status === "completed") {
       setOffice("idle");
-      els.liveMeta.textContent = "کار تمام شد";
-      setEmployeeState("manager", "done", "جمع‌بندی نهایی");
-      if (task.plan?.steps) task.plan.steps.forEach((step) => markPlanStep(step.index, "done"));
-      showFinal(task);
+      setProgress(100, "کار با موفقیت کامل شد", "done");
+      els.chatManagerStatus.textContent = "کار کامل شد";
+      setEmployeeLive("manager", "done", "جمع‌بندی نهایی", 100);
+      const answer = task.final_answer || "پاسخ نهایی خالی است.";
+      updateBubble(
+        state.pendingBubbleId,
+        `<div class="markdown">${renderMarkdown(answer)}</div><div class="bubble-time">${fmtDuration(task.duration_ms)} · ${toFa(state.steps.size)} گام · ${escapeHtml(fmtDate(task.finished_at))}</div>`
+      );
+      toast("کار دفتر با موفقیت کامل شد.", "success");
       writeStorage("office.lastTask", task.id);
     } else {
       setOffice("error");
-      els.liveMeta.textContent = task.status === "cancelled" ? "کار متوقف شد" : "اجرا با خطا متوقف شد";
-      showTaskError(
-        task.error ||
-          (task.status === "cancelled" ? "اجرای این کار متوقف شد." : "اجرای کار کامل نشد.")
-      );
-      $$("#employees .employee.is-working").forEach((card) => {
-        setEmployeeState(card.dataset.agent, "idle");
-      });
-      toast(task.status === "cancelled" ? "کار متوقف شد." : "اجرای کار با خطا متوقف شد.", "error");
+      setProgress(100, task.status === "cancelled" ? "کار متوقف شد" : "اجرا با خطا متوقف شد", "error");
+      els.chatManagerStatus.textContent = task.status === "cancelled" ? "متوقف شد" : "خطا در اجرا";
+      const message = task.error || (task.status === "cancelled" ? "اجرای این کار متوقف شد." : "اجرای کار کامل نشد.");
+      updateBubble(state.pendingBubbleId, `<p>${escapeHtml(message)}</p>`);
+      showChatError(message);
+      toast(message, "error", 7000);
     }
-
     loadHistory();
-    loadStatus();
+    loadStats();
     loadSchedules();
   }
 
-  function showFinal(task) {
-    const answer = task.final_answer || "پاسخ نهایی خالی است.";
-    const stepCount = state.steps.size || task.plan?.steps?.length || 0;
-    els.finalAnswer.hidden = false;
-    els.finalAnswer.innerHTML = `
-      <div class="final-head">
-        <div class="final-title"><span class="final-seal" aria-hidden="true">ر</span> نتیجهٔ نهایی دفتر</div>
-        <div class="final-meta">
-          <span>${toFa(stepCount)} گام</span>
-          <span>${fmtDuration(task.duration_ms)}</span>
-          <button type="button" class="copy-btn" data-copy>کپی پاسخ</button>
-        </div>
-      </div>
-      <div class="markdown">${renderMarkdown(answer)}</div>`;
-  }
-
-  function showTaskError(message) {
-    els.taskError.hidden = false;
-    els.taskError.textContent = message || "خطای نامشخص";
+  function showChatError(message) {
+    els.chatError.hidden = false;
+    els.chatError.textContent = message || "خطای نامشخص";
   }
 
   async function cancelTask() {
@@ -1090,312 +1742,138 @@
   }
 
   async function resumeTask(taskId) {
-    if (state.busy && taskId === state.taskId) return;
+    if (!taskId) return;
+    if (state.busy && taskId === state.taskId) {
+      setView("chat");
+      return;
+    }
     try {
       const data = await api(`/api/tasks/${taskId}`);
       const task = data.task;
+      setView("chat");
+      closeStream();
       state.taskId = task.id;
       state.task = task;
-      state.plan = task.plan || null;
-      state.done = task.status === "completed" || task.status === "failed" || task.status === "cancelled";
+      state.done = ["completed", "failed", "cancelled"].includes(task.status);
       writeStorage("office.lastTask", task.id);
-      els.emptyState.hidden = true;
-      els.taskEcho.hidden = false;
-      els.taskEcho.textContent = task.prompt || "";
-      els.finalAnswer.hidden = true;
-      els.finalAnswer.innerHTML = "";
-      els.taskError.hidden = true;
-      els.timeline.innerHTML = "";
-      state.steps.clear();
-      els.planBox.hidden = !state.plan;
-      if (state.plan) renderPlan(state.plan);
-      (data.steps || [])
-        .slice()
-        .sort((a, b) => a.idx - b.idx)
-        .forEach((step) => {
-          state.steps.set(step.id, step);
-          upsertStepCard(step);
-          markPlanStep(step.idx, step.status === "completed" ? "done" : step.status === "running" ? "active" : "");
-          if (step.status === "completed") setEmployeeState(step.agent_id, "done", step.title);
-          else if (step.status === "running") setEmployeeState(step.agent_id, "working", step.title);
-          else if (step.status === "failed") setEmployeeState(step.agent_id, "error", step.error);
-        });
-
-      if (state.done) {
-        finishTask(task, data.steps || []);
-      } else {
-        setBusy(true);
-        els.cancelBtn.hidden = false;
-        setOffice("busy");
-        els.liveDot.classList.add("active");
-        setEmployeeState("manager", "working", "هماهنگی گام‌ها");
-        els.liveMeta.textContent = "اتصال به جریان زندهٔ کار…";
-        watchTask(task.id);
-      }
-      renderHistory(await loadHistoryData());
+      appendBubble("user", escapeHtml(task.prompt || "").replace(/\n/g, "<br>"));
+      state.pendingBubbleId = appendBubble("manager", typingHtml(), { pending: true });
+      resetTaskUI(task.prompt || "");
+      applySnapshot(data);
+      if (!state.done) watchTask(task.id);
     } catch (error) {
-      writeStorage("office.lastTask", null);
-      state.taskId = null;
-      if (error.status === 404) {
-        els.emptyState.hidden = false;
-      } else {
-        toast(error.message || "بارگذاری کار ممکن نشد.", "error");
-      }
+      toast(error.message || "بارگذاری کار ممکن نشد.", "error");
     }
   }
 
-  // ----------------------------- scheduler -----------------------------
-
-  const DAY_LABELS = {
-    1: "دوشنبه",
-    2: "سه‌شنبه",
-    3: "چهارشنبه",
-    4: "پنجشنبه",
-    5: "جمعه",
-    6: "شنبه",
-    7: "یکشنبه",
-  };
-
-  const SCHEDULE_TEMPLATES = {
-    video: {
-      name: "سریال روزانه",
-      time: "18:00",
-      days: [],
-      prompt:
-        "یک ویدیوی سریالی کوتاه و مستند بساز، وضعیت پروژه را پیگیری کن و پس از آماده شدن، قسمت جدید را در یوتیوب و تلگرام منتشر کن. خلاصهٔ کار را در گوگل درایو بایگانی کن.",
-    },
-    telegram: {
-      name: "پیام روزانهٔ تلگرام",
-      time: "20:00",
-      days: [],
-      prompt:
-        "یک متن کوتاه و جذاب دربارهٔ موضوع روز بنویس و آن را در کانال تلگرام منتشر کن. اگر تصویر مرتبط لازم بود، یک تصویر بساز.",
-    },
-    drive: {
-      name: "بایگانی روزانه در درایو",
-      time: "23:30",
-      days: [],
-      prompt:
-        "گزارش کوتاهی از کارهای امروز دفتر بنویس و فایل متنی آن را در گوگل درایو ذخیره کن.",
-    },
-  };
-
-  function fmtTehran(iso) {
-    if (!iso) return "—";
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return "—";
+  function readStorage(key) {
     try {
-      return date.toLocaleString("fa-IR", {
-        timeZone: "Asia/Tehran",
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
+      return window.localStorage.getItem(key);
     } catch {
-      return fmtDate(iso);
+      return null;
     }
   }
 
-  function daysLabel(days) {
-    if (!Array.isArray(days) || !days.length) return "هر روز";
-    return days.map((day) => DAY_LABELS[day] || String(day)).join("، ");
-  }
-
-  async function loadSchedules() {
+  function writeStorage(key, value) {
     try {
-      const data = await api("/api/schedules");
-      state.scheduler = data.scheduler || state.scheduler;
-      state.schedules = data.schedules || [];
-      renderSchedulerStatus(data.scheduler);
-      renderScheduleList();
+      if (value) window.localStorage.setItem(key, value);
+      else window.localStorage.removeItem(key);
     } catch {
-      /* keep the last known scheduler state */
+      /* storage may be unavailable */
     }
   }
 
-  function renderSchedulerStatus(status) {
-    if (status) state.scheduler = status;
-    const info = state.scheduler;
-    if (!info) {
-      els.schedulerPill.textContent = "نامشخص";
-      els.schedulerSummary.textContent = "نامشخص";
-      els.schedulerSummary.className = "warn";
-      return;
+  // ------------------------------ voice ------------------------------
+
+  function initVoiceSupport() {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+      els.chatVoice.disabled = true;
+      els.homeVoice.disabled = true;
+      els.chatVoice.title = "مرورگر از ورودی صوتی پشتیبانی نمی‌کند.";
+      els.homeVoice.title = "مرورگر از ورودی صوتی پشتیبانی نمی‌کند.";
+      els.voiceHint.textContent = "مرورگر شما Web Speech API را پشتیبانی نمی‌کند؛ متن را تایپ کنید.";
+      els.homeVoiceStatus.textContent = "ورودی صوتی در این مرورگر فعال نیست.";
     }
-    const enabled = Number(info.enabled_jobs || 0);
-    const jobs = Number(info.jobs || 0);
-    els.schedulerPill.textContent = info.running ? `فعال · ${toFa(jobs)} کار` : "خاموش";
-    els.schedulerSummary.textContent = enabled
-      ? `${toFa(enabled)} فعال`
-      : jobs
-        ? "همه غیرفعال"
-        : "بدون کار";
-    els.schedulerSummary.className = enabled ? "good" : "warn";
   }
 
-  function renderScheduleList() {
-    if (!state.schedules.length) {
-      els.scheduleList.innerHTML =
-        '<div class="schedule-empty">هنوز زمان‌بندی‌ای ثبت نشده است.<br>یک کار بسازید تا در ساعت مشخص هر روز اجرا شود.</div>';
+  function startVoice(target) {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+      toast("ورودی صوتی در این مرورگر پشتیبانی نمی‌شود.", "error");
       return;
     }
-    els.scheduleList.innerHTML = state.schedules
-      .map((schedule) => {
-        const enabled = Boolean(schedule.enabled);
-        const next = schedule.next_run_local ? fmtTehran(schedule.next_run_local) : "—";
-        const last = schedule.last_run_local ? fmtTehran(schedule.last_run_local) : "";
-        const lastTask = schedule.last_task_id
-          ? `<button type="button" data-open-task="${escapeAttr(schedule.last_task_id)}">آخرین اجرا</button>`
-          : "";
-        return `
-          <div class="schedule-item ${enabled ? "" : "is-off"}">
-            <div class="schedule-item-head">
-              <div>
-                <strong>${escapeHtml(schedule.name)}</strong>
-                <span class="schedule-time">${toFa(schedule.time_of_day)} · ${escapeHtml(daysLabel(schedule.days))}</span>
-              </div>
-              <span class="schedule-status ${enabled ? "on" : "off"}">${enabled ? "فعال" : "غیرفعال"}</span>
-            </div>
-            <div class="schedule-next">اجرای بعدی: ${escapeHtml(next)}${last ? ` · آخرین: ${escapeHtml(last)}` : ""}</div>
-            <div class="schedule-actions-row">
-              <button type="button" data-schedule-run="${escapeAttr(schedule.id)}">اجرای فوری</button>
-              <button type="button" data-schedule-toggle="${escapeAttr(schedule.id)}" data-enabled="${enabled ? "1" : "0"}">${enabled ? "غیرفعال کن" : "فعال کن"}</button>
-              ${lastTask}
-              <button type="button" class="danger" data-schedule-delete="${escapeAttr(schedule.id)}">حذف</button>
-            </div>
-          </div>`;
-      })
-      .join("");
-  }
+    if (state.recognitionActive && state.recognition) {
+      state.recognition.stop();
+      return;
+    }
+    state.voiceTarget = target;
+    state.voiceTranscript = "";
+    state.voiceAutoSend = Boolean(target.autoSend);
+    const recognition = new Recognition();
+    state.recognition = recognition;
+    state.recognitionActive = true;
+    recognition.lang = "fa-IR";
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    target.button.classList.add("is-listening");
+    target.status.textContent = "در حال گوش دادن… به فارسی صحبت کنید.";
+    if (target.button === els.chatVoice) els.chatMode.textContent = "صوتی";
 
-  function applyScheduleTemplate(key) {
-    const template = SCHEDULE_TEMPLATES[key];
-    if (!template) return;
-    els.scheduleName.value = template.name;
-    els.scheduleTime.value = template.time;
-    els.schedulePrompt.value = template.prompt;
-    els.scheduleEnabled.checked = true;
-    state.selectedDays = new Set(template.days);
-    $$("#daysPicker button").forEach((button) =>
-      button.classList.toggle("active", state.selectedDays.has(Number(button.dataset.day)))
-    );
-    els.scheduleName.focus();
-  }
-
-  async function submitSchedule(event) {
-    event.preventDefault();
-    const name = els.scheduleName.value.trim();
-    const prompt = els.schedulePrompt.value.trim();
-    const time = els.scheduleTime.value;
-    if (name.length < 2) {
-      toast("نام زمان‌بندی را کامل بنویس.", "error");
-      els.scheduleName.focus();
-      return;
-    }
-    if (prompt.length < 5) {
-      toast("دستور کامل زمان‌بندی را بنویس.", "error");
-      els.schedulePrompt.focus();
-      return;
-    }
-    const submit = els.scheduleForm.querySelector('button[type="submit"]');
-    submit.disabled = true;
+    recognition.onresult = (event) => {
+      let transcript = "";
+      let isFinal = false;
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        transcript += event.results[index][0]?.transcript || "";
+        if (event.results[index].isFinal) isFinal = true;
+      }
+      if (transcript.trim()) {
+        target.input.value = transcript.trim();
+        state.voiceTranscript = transcript.trim();
+        target.status.textContent = `شنیده شد: ${truncate(transcript.trim(), 90)}`;
+      }
+      if (isFinal) target.status.textContent = "متن پیاده شد؛ در حال ارسال…";
+    };
+    recognition.onerror = (event) => {
+      const messages = {
+        "not-allowed": "اجازهٔ دسترسی به میکروفون داده نشد.",
+        "no-speech": "صدایی شنیده نشد؛ دوباره تلاش کنید.",
+        "audio-capture": "میکروفون در دسترس نیست.",
+        network: "اتصال شبکه برای تشخیص گفتار برقرار نشد.",
+      };
+      target.status.textContent = messages[event.error] || "تشخیص گفتار با خطا مواجه شد.";
+      if (event.error === "not-allowed") toast(messages[event.error], "error", 7000);
+    };
+    recognition.onend = () => {
+      state.recognitionActive = false;
+      target.button.classList.remove("is-listening");
+      if (target.button === els.chatVoice) els.chatMode.textContent = "متنی";
+      if (state.voiceTranscript && state.voiceAutoSend) {
+        target.status.textContent = "ارسال پیام صوتی به مدیر…";
+        target.form.requestSubmit();
+      } else if (!state.voiceTranscript) {
+        target.status.textContent = "چیزی شنیده نشد؛ دوباره تلاش کنید.";
+      }
+    };
     try {
-      const data = await api("/api/schedules", {
-        method: "POST",
-        body: {
-          name,
-          prompt,
-          time,
-          days: Array.from(state.selectedDays).sort((a, b) => a - b),
-          enabled: els.scheduleEnabled.checked,
-        },
-      });
-      toast(`زمان‌بندی «${data.schedule.name}» ثبت شد.`, "success");
-      els.scheduleName.value = "";
-      els.schedulePrompt.value = "";
-      els.scheduleEnabled.checked = true;
-      state.selectedDays.clear();
-      $$("#daysPicker button").forEach((button) => button.classList.remove("active"));
-      await loadSchedules();
-      loadStatus();
-    } catch (error) {
-      toast(error.message || "ثبت زمان‌بندی ممکن نشد.", "error", 9000);
-    } finally {
-      submit.disabled = false;
-    }
-  }
-
-  async function onScheduleListClick(event) {
-    const runButton = event.target.closest("[data-schedule-run]");
-    if (runButton) {
-      runButton.disabled = true;
-      try {
-        const data = await api(`/api/schedules/${runButton.dataset.scheduleRun}/run`, {
-          method: "POST",
-        });
-        toast("اجرای فوری شروع شد.", "success");
-        if (!state.busy) resumeTask(data.task.id);
-        else toast("کار فعلی تمام شود، سپس اجرای زمان‌بند را ببینید.", "info");
-        loadSchedules();
-      } catch (error) {
-        toast(error.message || "اجرای زمان‌بندی ممکن نشد.", "error");
-        runButton.disabled = false;
-      }
-      return;
-    }
-
-    const toggleButton = event.target.closest("[data-schedule-toggle]");
-    if (toggleButton) {
-      const enabled = toggleButton.dataset.enabled !== "1";
-      toggleButton.disabled = true;
-      try {
-        await api(`/api/schedules/${toggleButton.dataset.scheduleToggle}`, {
-          method: "PATCH",
-          body: { enabled },
-        });
-        toast(enabled ? "زمان‌بندی فعال شد." : "زمان‌بندی غیرفعال شد.", "info");
-        await loadSchedules();
-        loadStatus();
-      } catch (error) {
-        toast(error.message || "تغییر وضعیت ممکن نشد.", "error");
-        toggleButton.disabled = false;
-      }
-      return;
-    }
-
-    const deleteButton = event.target.closest("[data-schedule-delete]");
-    if (deleteButton) {
-      if (!window.confirm("این زمان‌بندی حذف شود؟")) return;
-      deleteButton.disabled = true;
-      try {
-        await api(`/api/schedules/${deleteButton.dataset.scheduleDelete}`, {
-          method: "DELETE",
-        });
-        toast("زمان‌بندی حذف شد.", "success");
-        await loadSchedules();
-        loadStatus();
-      } catch (error) {
-        toast(error.message || "حذف زمان‌بندی ممکن نشد.", "error");
-        deleteButton.disabled = false;
-      }
-      return;
-    }
-
-    const openButton = event.target.closest("[data-open-task]");
-    if (openButton) resumeTask(openButton.dataset.openTask);
-  }
-
-
-  async function loadHistoryData() {
-    try {
-      const data = await api("/api/tasks?limit=20");
-      return data.tasks || [];
+      recognition.start();
     } catch {
-      return [];
+      state.recognitionActive = false;
+      target.button.classList.remove("is-listening");
+      toast("شروع ضبط صدا ممکن نشد. دوباره تلاش کنید.", "error");
     }
   }
 
+  function speakText(text) {
+    if (!text || !window.speechSynthesis) return;
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "fa-IR";
+    utterance.rate = 0.96;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  }
+
+  window.addEventListener("beforeunload", closeStream);
   document.addEventListener("DOMContentLoaded", init);
 })();
