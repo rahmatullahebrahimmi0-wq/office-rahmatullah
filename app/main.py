@@ -138,7 +138,7 @@ def create_app(
             app.state.store.close()
 
     app = FastAPI(
-        title="دفتر کار هوشمند رحمت‌الله",
+        title="اتاق کار رحمت‌الله",
         description="دفتر هوشمند چندعاملی و زمان‌بندی‌شده با هفت کارمند، Pollinations/OpenRouter، Bamyan Cinema و Composio",
         version=APP_VERSION,
         lifespan=lifespan,
