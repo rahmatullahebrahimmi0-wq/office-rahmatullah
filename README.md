@@ -332,10 +332,14 @@ curl -X POST http://localhost:12000/api/schedules \
 | GET | `/` | رابط فارسی |
 | GET | `/api/health` | سلامت سرویس |
 | GET | `/api/employees` | فهرست هفت کارمند و ابزارهایشان |
-| GET | `/api/status` | وضعیت Groq، تصویر Cloudflare، MobileRun، Composio، بامیان و زمان‌بند |
+| GET | `/api/status` | وضعیت Groq، تصویر Cloudflare، MobileRun، Composio، بامیان، خودترمیمی و زمان‌بند |
 | POST | `/api/chat/instant` | پاسخ فوری مدیر با Groq (بدون اجرای کارمندان) |
 | POST | `/api/voice/transcribe` | تبدیل گفتار به متن با Whisper |
 | GET | `/api/mobile/devices` | گوشی‌های MobileRun و وضعیتشان |
+| GET | `/api/healing` | خلاصه و پرونده‌های خودترمیمی |
+| GET | `/api/healing/issues/{id}` | جزئیات یک پروندهٔ خودترمیمی |
+| POST | `/api/healing/check` | بررسی سلامت و شروع خودترمیمی |
+| POST | `/api/healing/issues/{id}/repair` | سپردن پرونده به مهندس خودکار |
 | GET | `/api/tasks?limit=20` | تاریخچهٔ کارها |
 | POST | `/api/tasks` | شروع کار جدید |
 | GET | `/api/tasks/{id}` | جزئیات کار و گام‌ها |
