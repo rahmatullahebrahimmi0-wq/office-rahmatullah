@@ -73,6 +73,28 @@ async def test_publish_blocks_without_credentials_and_never_reports_completed(se
     assert store.count_publish_jobs("published") == 0
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["youtube", "facebook", "telegram", "googledrive"])
+async def test_every_publish_target_blocks_without_real_credentials(settings, tmp_path, target):
+    store = Store(tmp_path / f"publish-{target}.db")
+    video = _make_video_ready(store, settings)
+    fake = UnconfiguredComposio()
+    queue = PublishingQueue(settings=settings, store=store, composio=fake)
+    job = queue.create_job(
+        target=target, video_job_id=video["id"], chat_id="123", page_id="page_1"
+    )
+    assert job["status"] == "queued"
+
+    done = await queue.run(job["id"])
+    assert done["status"] == "blocked"
+    assert fake.calls == []
+    assert store.count_publish_jobs("published") == 0
+
+    listed = store.list_publish_jobs(limit=10)
+    assert listed[0]["status"] == "blocked"
+    assert "completed" not in {item["status"] for item in listed}
+
+
 def test_publish_rejects_unfinished_video(settings, tmp_path):
     store = Store(tmp_path / "publish.db")
     video = store.create_video_job(prompt="ویدیوی نیمه‌کاره", scene_count=1)
