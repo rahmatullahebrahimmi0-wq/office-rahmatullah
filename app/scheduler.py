@@ -349,6 +349,8 @@ class Scheduler:
             "next_run_local": next_local,
             "last_tick_at": self.last_tick_at,
             "interval_seconds": self.interval,
+            "independent_of_client": True,
+            "note": "زمان‌بندی در سرور اجرا می‌شود و به روشن بودن گوشی یا اتصال مرورگر وابسته نیست.",
         }
 
 

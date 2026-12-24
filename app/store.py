@@ -76,6 +76,28 @@ HEALING_FIELDS = {
     "updated_at",
 }
 
+CHECKPOINT_FIELDS = {
+    "worker_id",
+    "status",
+    "plan_json",
+    "completed_json",
+    "next_step_idx",
+    "resumed_count",
+    "heartbeat_at",
+    "updated_at",
+}
+
+WORKER_FIELDS = {
+    "worker_id",
+    "status",
+    "pid",
+    "version",
+    "started_at",
+    "heartbeat_at",
+    "last_recovery_json",
+    "updated_at",
+}
+
 
 class Store:
     def __init__(self, path: Path):
@@ -208,6 +230,43 @@ class Store:
                     ON messages (conversation_id, created_at ASC);
                 CREATE INDEX IF NOT EXISTS idx_messages_task
                     ON messages (task_id);
+                CREATE TABLE IF NOT EXISTS task_checkpoints (
+                    task_id TEXT PRIMARY KEY,
+                    worker_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    plan_json TEXT NOT NULL DEFAULT '',
+                    completed_json TEXT NOT NULL DEFAULT '[]',
+                    next_step_idx INTEGER NOT NULL DEFAULT 0,
+                    resumed_count INTEGER NOT NULL DEFAULT 0,
+                    heartbeat_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_checkpoints_status
+                    ON task_checkpoints (status, updated_at DESC);
+                CREATE TABLE IF NOT EXISTS worker_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    worker_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'offline',
+                    pid INTEGER NOT NULL DEFAULT 0,
+                    version TEXT NOT NULL DEFAULT '',
+                    started_at TEXT DEFAULT '',
+                    heartbeat_at TEXT DEFAULT '',
+                    last_recovery_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS employee_memory (
+                    id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'note',
+                    content TEXT NOT NULL,
+                    task_id TEXT DEFAULT '',
+                    meta_json TEXT DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_employee_memory_agent
+                    ON employee_memory (agent_id, created_at DESC);
                 """
             )
             columns = {
@@ -217,6 +276,22 @@ class Store:
             if "networks_json" not in columns:
                 self._conn.execute(
                     "ALTER TABLE schedules ADD COLUMN networks_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            conversation_columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(conversations)").fetchall()
+            }
+            if "agent_id" not in conversation_columns:
+                self._conn.execute(
+                    "ALTER TABLE conversations ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''"
+                )
+            message_columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(messages)").fetchall()
+            }
+            if "agent_id" not in message_columns:
+                self._conn.execute(
+                    "ALTER TABLE messages ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''"
                 )
             self._conn.commit()
 
@@ -669,13 +744,20 @@ class Store:
 
     # --------------------------- conversations ---------------------------
 
-    def create_conversation(self, title: str = "گفتگوی جدید") -> dict[str, Any]:
+    def create_conversation(self, title: str = "گفتگوی جدید", agent_id: str = "") -> dict[str, Any]:
         conversation_id = new_id("cnv_")
         timestamp = now_iso()
         with self._lock:
             self._conn.execute(
-                "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                (conversation_id, title.strip() or "گفتگوی جدید", timestamp, timestamp),
+                "INSERT INTO conversations (id, title, created_at, updated_at, agent_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    conversation_id,
+                    title.strip() or "گفتگوی جدید",
+                    timestamp,
+                    timestamp,
+                    agent_id,
+                ),
             )
             self._conn.commit()
         return self.get_conversation(conversation_id)
@@ -767,6 +849,7 @@ class Store:
         task_id: str = "",
         provider: str = "",
         model: str = "",
+        agent_id: str = "",
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         message_id = new_id("msg_")
@@ -776,8 +859,9 @@ class Store:
             self._conn.execute(
                 """
                 INSERT INTO messages
-                    (id, conversation_id, role, content, task_id, provider, model, meta_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, conversation_id, role, content, task_id, provider, model,
+                     agent_id, meta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     message_id,
@@ -787,6 +871,7 @@ class Store:
                     task_id,
                     provider,
                     model,
+                    agent_id,
                     json.dumps(meta or {}, ensure_ascii=False),
                     timestamp,
                 ),
@@ -833,13 +918,16 @@ class Store:
         if not task_id or not content.strip():
             return None
         existing = self._conn.execute(
-            "SELECT id FROM messages WHERE task_id = ? AND role = 'assistant' LIMIT 1",
+            "SELECT id FROM messages WHERE task_id = ? AND role = 'assistant' "
+            "AND conversation_id IN (SELECT id FROM conversations WHERE agent_id = '') "
+            "LIMIT 1",
             (task_id,),
         ).fetchone()
         if existing:
             return None
         user_row = self._conn.execute(
             "SELECT conversation_id FROM messages WHERE task_id = ? AND role = 'user' "
+            "AND conversation_id IN (SELECT id FROM conversations WHERE agent_id = '') "
             "ORDER BY created_at ASC LIMIT 1",
             (task_id,),
         ).fetchone()
@@ -872,6 +960,352 @@ class Store:
             self._conn.commit()
         return cursor.rowcount
 
+    # -------------------------- worker checkpoints --------------------------
+
+    def save_checkpoint(
+        self,
+        task_id: str,
+        *,
+        worker_id: str = "",
+        plan: dict[str, Any] | None = None,
+        completed: list[int] | None = None,
+        next_step_idx: int = 0,
+        status: str = "active",
+    ) -> dict[str, Any] | None:
+        timestamp = now_iso()
+        plan_json = json.dumps(plan, ensure_ascii=False) if plan is not None else None
+        completed_json = json.dumps(sorted({int(item) for item in completed or []}))
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT task_id FROM task_checkpoints WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            if row:
+                assignments = [
+                    "worker_id = ?",
+                    "status = ?",
+                    "completed_json = ?",
+                    "next_step_idx = ?",
+                    "heartbeat_at = ?",
+                    "updated_at = ?",
+                ]
+                values: list[Any] = [
+                    worker_id,
+                    status,
+                    completed_json,
+                    int(next_step_idx),
+                    timestamp,
+                    timestamp,
+                ]
+                if plan_json is not None:
+                    assignments.insert(2, "plan_json = ?")
+                    values.insert(2, plan_json)
+                self._conn.execute(
+                    f"UPDATE task_checkpoints SET {', '.join(assignments)} WHERE task_id = ?",
+                    (*values, task_id),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO task_checkpoints
+                        (task_id, worker_id, status, plan_json, completed_json,
+                         next_step_idx, resumed_count, heartbeat_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                    """,
+                    (
+                        task_id,
+                        worker_id,
+                        status,
+                        plan_json or "",
+                        completed_json,
+                        int(next_step_idx),
+                        timestamp,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            self._conn.commit()
+        return self.get_checkpoint(task_id)
+
+    def get_checkpoint(self, task_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM task_checkpoints WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        return _checkpoint_row(row) if row else None
+
+    def update_checkpoint(self, task_id: str, **fields: Any) -> None:
+        clean = {key: value for key, value in fields.items() if key in CHECKPOINT_FIELDS}
+        if not clean:
+            return
+        clean.setdefault("updated_at", now_iso())
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE task_checkpoints SET {assignments} WHERE task_id = ?",
+                (*clean.values(), task_id),
+            )
+            self._conn.commit()
+
+    def bump_checkpoint_resumes(self, task_id: str) -> int:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE task_checkpoints "
+                "SET resumed_count = resumed_count + 1, updated_at = ? WHERE task_id = ?",
+                (now_iso(), task_id),
+            )
+            self._conn.commit()
+        checkpoint = self.get_checkpoint(task_id)
+        return int(checkpoint["resumed_count"]) if checkpoint else 0
+
+    def clear_checkpoint(self, task_id: str) -> bool:
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM task_checkpoints WHERE task_id = ?", (task_id,)
+            )
+            self._conn.commit()
+        return cursor.rowcount > 0
+
+    def list_incomplete_tasks(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM tasks WHERE status IN ('queued', 'running') "
+            "ORDER BY created_at ASC"
+        ).fetchall()
+        return [_task_row(row) for row in rows]
+
+    def count_checkpoints(self, status: str = "") -> int:
+        if status:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM task_checkpoints WHERE status = ?", (status,)
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM task_checkpoints"
+            ).fetchone()
+        return int(row["total"]) if row else 0
+
+    # --------------------------- worker state ---------------------------
+
+    def set_worker_state(self, **fields: Any) -> dict[str, Any]:
+        clean = {key: value for key, value in fields.items() if key in WORKER_FIELDS}
+        clean.setdefault("updated_at", now_iso())
+        with self._lock:
+            row = self._conn.execute("SELECT id FROM worker_state WHERE id = 1").fetchone()
+            if row:
+                assignments = ", ".join(f"{key} = ?" for key in clean)
+                self._conn.execute(
+                    f"UPDATE worker_state SET {assignments} WHERE id = 1",
+                    (*clean.values(),),
+                )
+            else:
+                columns = ", ".join(clean)
+                placeholders = ", ".join("?" for _ in clean)
+                self._conn.execute(
+                    f"INSERT INTO worker_state (id, {columns}) VALUES (1, {placeholders})",
+                    (*clean.values(),),
+                )
+            self._conn.commit()
+        return self.get_worker_state()
+
+    def get_worker_state(self) -> dict[str, Any]:
+        row = self._conn.execute("SELECT * FROM worker_state WHERE id = 1").fetchone()
+        if not row:
+            return {}
+        return {
+            "worker_id": row["worker_id"] or "",
+            "status": row["status"] or "offline",
+            "pid": int(row["pid"] or 0),
+            "version": row["version"] or "",
+            "started_at": row["started_at"] or "",
+            "heartbeat_at": row["heartbeat_at"] or "",
+            "last_recovery": _load_json(row["last_recovery_json"] or "{}", {}),
+            "updated_at": row["updated_at"] or "",
+        }
+
+    # --------------------------- employee memory ---------------------------
+
+    def add_employee_memory(
+        self,
+        agent_id: str,
+        content: str,
+        *,
+        kind: str = "note",
+        task_id: str = "",
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        clean_content = (content or "").strip()
+        if not clean_content:
+            return None
+        memory_id = new_id("mem_")
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO employee_memory
+                    (id, agent_id, kind, content, task_id, meta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    memory_id,
+                    agent_id,
+                    kind,
+                    clean_content[:4000],
+                    task_id,
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    now_iso(),
+                ),
+            )
+            self._conn.commit()
+        return self.get_employee_memory(memory_id)
+
+    def get_employee_memory(self, memory_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM employee_memory WHERE id = ?", (memory_id,)
+        ).fetchone()
+        return _memory_row(row) if row else None
+
+    def list_employee_memory(self, agent_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 100)
+        rows = self._conn.execute(
+            "SELECT * FROM employee_memory WHERE agent_id = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            (agent_id, limit),
+        ).fetchall()
+        return [_memory_row(row) for row in rows]
+
+    def count_employee_memory(self, agent_id: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS total FROM employee_memory WHERE agent_id = ?", (agent_id,)
+        ).fetchone()
+        return int(row["total"]) if row else 0
+
+    def ensure_employee_conversation(self, agent_id: str, title: str) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT * FROM conversations WHERE agent_id = ? ORDER BY created_at ASC LIMIT 1",
+            (agent_id,),
+        ).fetchone()
+        if row:
+            return _conversation_row(row)
+        return self.create_conversation(title, agent_id=agent_id)
+
+    def record_employee_message(
+        self,
+        agent_id: str,
+        role: str,
+        content: str,
+        *,
+        title: str = "",
+        task_id: str = "",
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if not (content or "").strip():
+            return None
+        conversation = self.ensure_employee_conversation(
+            agent_id, title or f"گفتگوی {agent_id}"
+        )
+        return self.add_message(
+            conversation["id"],
+            role,
+            content,
+            task_id=task_id,
+            agent_id=agent_id,
+            meta=meta,
+        )
+
+    def list_employee_conversations(self, agent_id: str, limit: int = 5) -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 50)
+        rows = self._conn.execute(
+            "SELECT c.*, COUNT(m.id) AS message_count FROM conversations c "
+            "LEFT JOIN messages m ON m.conversation_id = c.id "
+            "WHERE c.agent_id = ? GROUP BY c.id ORDER BY c.updated_at DESC LIMIT ?",
+            (agent_id, limit),
+        ).fetchall()
+        return [_conversation_row(row) for row in rows]
+
+    # --------------------------- employee activity ---------------------------
+
+    def employee_activity(self) -> dict[str, dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT agent_id,
+                   MAX(agent_name) AS agent_name,
+                   COUNT(*) AS steps,
+                   SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+                   SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                   SUM(CASE WHEN tool_ok = 1 THEN 1 ELSE 0 END) AS tools_ok,
+                   SUM(CASE WHEN tool_ok = 0 THEN 1 ELSE 0 END) AS tools_failed,
+                   COALESCE(SUM(duration_ms), 0) AS duration_ms,
+                   MAX(COALESCE(NULLIF(finished_at, ''), NULLIF(started_at, ''), created_at))
+                       AS last_active_at,
+                   MAX(CASE WHEN status = 'failed'
+                       THEN COALESCE(NULLIF(finished_at, ''), created_at) END) AS last_failed_at
+            FROM steps
+            GROUP BY agent_id
+            """
+        ).fetchall()
+        activity: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            activity[str(row["agent_id"])] = {
+                "agent_id": str(row["agent_id"]),
+                "agent_name": row["agent_name"] or row["agent_id"],
+                "steps": int(row["steps"] or 0),
+                "completed": int(row["completed"] or 0),
+                "failed": int(row["failed"] or 0),
+                "tools_ok": int(row["tools_ok"] or 0),
+                "tools_failed": int(row["tools_failed"] or 0),
+                "duration_ms": int(row["duration_ms"] or 0),
+                "last_active_at": row["last_active_at"] or "",
+                "last_failed_at": row["last_failed_at"] or "",
+            }
+        return activity
+
+    def list_active_steps(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT s.*, t.status AS task_status, t.prompt AS task_prompt,
+                   t.created_at AS task_created_at
+            FROM steps s
+            JOIN tasks t ON t.id = s.task_id
+            WHERE t.status IN ('queued', 'running')
+            ORDER BY t.created_at ASC, s.idx ASC
+            """
+        ).fetchall()
+        steps: list[dict[str, Any]] = []
+        for row in rows:
+            item = _step_row(row)
+            item["task_status"] = row["task_status"]
+            item["task_prompt"] = row["task_prompt"] or ""
+            item["task_created_at"] = row["task_created_at"] or ""
+            steps.append(item)
+        return steps
+
+
+def _checkpoint_row(row: sqlite3.Row) -> dict[str, Any]:
+    completed = _load_json(row["completed_json"] or "[]", [])
+    if not isinstance(completed, list):
+        completed = []
+    return {
+        "task_id": row["task_id"],
+        "worker_id": row["worker_id"] or "",
+        "status": row["status"] or "active",
+        "plan": _load_json(row["plan_json"] or "", {}),
+        "completed_steps": [int(item) for item in completed if str(item).isdigit()],
+        "next_step_idx": int(row["next_step_idx"] or 0),
+        "resumed_count": int(row["resumed_count"] or 0),
+        "heartbeat_at": row["heartbeat_at"] or "",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _memory_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "agent_id": row["agent_id"],
+        "kind": row["kind"] or "note",
+        "content": row["content"] or "",
+        "task_id": row["task_id"] or "",
+        "meta": _load_json(row["meta_json"] or "{}", {}),
+        "created_at": row["created_at"],
+    }
+
 
 def _conversation_row(row: sqlite3.Row) -> dict[str, Any]:
     keys = row.keys()
@@ -881,18 +1315,21 @@ def _conversation_row(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "archived": bool(row["archived"]),
+        "agent_id": (row["agent_id"] or "") if "agent_id" in keys else "",
         "message_count": int(row["message_count"]) if "message_count" in keys and row["message_count"] is not None else 0,
         "preview": (row["preview"] or "") if "preview" in keys else "",
     }
 
 
 def _message_row(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "conversation_id": row["conversation_id"],
         "role": row["role"],
         "content": row["content"] or "",
         "task_id": row["task_id"] or "",
+        "agent_id": (row["agent_id"] or "") if "agent_id" in keys else "",
         "provider": row["provider"] or "",
         "model": row["model"] or "",
         "meta": _load_json(row["meta_json"] or "{}", {}),

@@ -14,6 +14,7 @@ class Employee:
     toolkits: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
     prompt: str = ""
+    department: str = ""
     skills: tuple[str, ...] = field(default_factory=tuple)
 
     def public(self) -> dict:
@@ -21,6 +22,7 @@ class Employee:
             "id": self.id,
             "name": self.name,
             "role": self.role,
+            "department": self.department,
             "tagline": self.tagline,
             "emoji": self.emoji,
             "accent": self.accent,
@@ -35,6 +37,7 @@ EMPLOYEES: tuple[Employee, ...] = (
         id="manager",
         name="مدیر دفتر",
         role="هماهنگ‌کننده و ناظر زمان‌بند",
+        department="مدیریت",
         tagline="دستور را به مراحل دقیق می‌شکند، کار را تقسیم می‌کند و نتیجه را تحویل می‌دهد.",
         emoji="🧭",
         accent="#e7c873",
@@ -52,6 +55,7 @@ EMPLOYEES: tuple[Employee, ...] = (
         id="engineer",
         name="برنامه‌نویس، عیب‌یاب و مسئول گیت‌هاب",
         role="مهندس نرم‌افزار و انتشار کد",
+        department="مهندسی",
         tagline="پروژه را کدنویسی می‌کند، وابستگی‌ها را می‌سنجد و در گیت‌هاب منتشر می‌کند.",
         emoji="🛠️",
         accent="#7dd3fc",
@@ -82,6 +86,7 @@ EMPLOYEES: tuple[Employee, ...] = (
         id="cinema",
         name="تهیه‌کنندهٔ ویدیوهای سریالی",
         role="کارگردان استودیوی بامیان سینما",
+        department="رسانه و ویدیو",
         tagline="داستان چندقسمتی می‌سازد و ویدیوها را پشت سر هم تولید می‌کند.",
         emoji="🎬",
         accent="#c4b5fd",
@@ -106,6 +111,7 @@ EMPLOYEES: tuple[Employee, ...] = (
         id="social",
         name="مسئول تلگرام، جیمیل و انتشار",
         role="اپراتور شبکه‌های اجتماعی",
+        department="ارتباطات و انتشار",
         tagline="محتوا را در یوتیوب، فیسبوک و تلگرام منتشر و در درایو بایگانی می‌کند.",
         emoji="📣",
         accent="#fbbf24",
@@ -142,6 +148,7 @@ EMPLOYEES: tuple[Employee, ...] = (
         id="researcher",
         name="جستجوگر وب",
         role="پژوهشگر و راستی‌آزمای منابع",
+        department="پژوهش",
         tagline="وب را جست‌وجو می‌کند، ترجمهٔ دقیق می‌دهد و ایمیل‌های جیمیل را مدیریت می‌کند.",
         emoji="🔎",
         accent="#5eead4",
@@ -163,6 +170,7 @@ EMPLOYEES: tuple[Employee, ...] = (
         id="writer",
         name="نویسنده، مترجم و تولیدکنندهٔ محتوا",
         role="نویسنده، مترجم و کپی‌رایتینگ",
+        department="محتوا و نگارش",
         tagline="داستان، فیلم‌نامه و متن تبلیغاتی فارسی می‌نویسد.",
         emoji="✍️",
         accent="#fca5a5",
@@ -179,6 +187,7 @@ EMPLOYEES: tuple[Employee, ...] = (
         id="archivist",
         name="مسئول گوگل درایو و فایل‌ها",
         role="مدیر اسناد و بایگانی",
+        department="بایگانی و اسناد",
         tagline="فایل‌ها را سازمان می‌دهد، در درایو ذخیره و به اشتراک می‌گذارد.",
         emoji="📁",
         accent="#f59e0b",

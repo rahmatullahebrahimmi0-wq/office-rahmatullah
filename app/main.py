@@ -18,16 +18,18 @@ from pydantic import BaseModel, Field, field_validator
 from .bamyan import BamyanClient
 from .composio_client import OFFICE_TOOLKITS, ComposioClient, ComposioError
 from .config import BASE_DIR, Settings
-from .employees import EMPLOYEES, MANAGER, employees_public
+from .employees import EMPLOYEE_MAP, EMPLOYEES, MANAGER, employees_public, get_employee
 from .healing import HealingError, SelfHealingManager
 from .images import ImageStudio
 from .llm import LLMClient, LLMError
 from .mobilerun import MobileRunClient
 from .orchestrator import EventBus, Orchestrator
+from .presence import collect as collect_presence, for_task as presence_for_task
 from .scheduler import ScheduleError, Scheduler, normalize_networks
 from .store import Store
 from .tools import TOOL_SPECS, tools_public
 from .utils import new_id, now_iso
+from .worker import CloudWorker, deployment_report
 
 logging.basicConfig(
     level=logging.INFO,
@@ -154,9 +156,6 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = resolved_settings
         app.state.store = store or Store(resolved_settings.db_path)
-        interrupted = app.state.store.mark_interrupted_tasks()
-        if interrupted:
-            logger.info("Marked %s interrupted task(s) as failed", interrupted)
         app.state.llm = llm or LLMClient(resolved_settings)
         app.state.composio = composio or ComposioClient(resolved_settings)
         app.state.bamyan = bamyan or BamyanClient(resolved_settings)
@@ -192,18 +191,27 @@ def create_app(
             healer=app.state.healer,
         )
         app.state.orchestrator.scheduler = app.state.scheduler
+        app.state.worker = CloudWorker(
+            store=app.state.store,
+            orchestrator=app.state.orchestrator,
+            settings=resolved_settings,
+            version=APP_VERSION,
+        )
         await app.state.scheduler.start()
+        await app.state.worker.start()
         warmup = getattr(app.state.llm, "warmup", None)
         if warmup:
             await warmup()
         logger.info(
-            "Office Rahmatullah ready | provider=%s | composio=%s",
+            "Office Rahmatullah ready | provider=%s | composio=%s | worker=%s",
             app.state.llm.status().get("provider"),
             "configured" if resolved_settings.composio_api_key else "missing",
+            "online" if app.state.worker.running else "offline",
         )
         try:
             yield
         finally:
+            await app.state.worker.stop()
             await app.state.scheduler.stop()
             await app.state.orchestrator.shutdown()
             closer = getattr(app.state.healer, "shutdown", None)
@@ -342,19 +350,63 @@ def create_app(
 
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, Any]:
+        worker_status = request.app.state.worker.status()
+        runtime = deployment_report(
+            resolved_settings,
+            request.app.state.store,
+            worker_status,
+            app_version=APP_VERSION,
+        )
         return {
             "status": "ok",
             "version": APP_VERSION,
             "now": now_iso(),
             "tasks": request.app.state.store.count_tasks(),
+            "worker": worker_status,
+            "storage": runtime["storage"],
+            "platform": runtime["platform"],
+            "capabilities": runtime["capabilities"],
+            "limitations": runtime["limitations"],
         }
 
     @app.get("/api/employees")
-    async def employees() -> dict[str, Any]:
+    async def employees(request: Request) -> dict[str, Any]:
+        worker_status = request.app.state.worker.status()
+        presence = collect_presence(
+            request.app.state.store,
+            worker_online=worker_status["online"],
+            available_seconds=resolved_settings.employee_available_seconds,
+        )
+        items = []
+        for employee in employees_public():
+            merged = dict(employee)
+            merged.update(presence.get(employee["id"], {}))
+            items.append(merged)
         return {
-            "employees": employees_public(),
+            "employees": items,
             "tools": tools_public(),
+            "worker": worker_status,
+            "generated_at": now_iso(),
         }
+
+    @app.get("/api/employees/{employee_id}")
+    async def employee_detail(employee_id: str, request: Request) -> dict[str, Any]:
+        employee = EMPLOYEE_MAP.get(employee_id.strip())
+        if not employee:
+            raise HTTPException(status_code=404, detail="این کارمند پیدا نشد.")
+        worker_status = request.app.state.worker.status()
+        presence = collect_presence(
+            request.app.state.store,
+            worker_online=worker_status["online"],
+            available_seconds=resolved_settings.employee_available_seconds,
+        )
+        profile = dict(employee.public())
+        profile.update(presence.get(employee.id, {}))
+        profile["memory"] = request.app.state.store.list_employee_memory(employee.id, limit=20)
+        profile["conversations"] = request.app.state.store.list_employee_conversations(
+            employee.id, limit=10
+        )
+        return {"employee": profile, "worker": worker_status}
 
     @app.get("/api/status")
     async def status(request: Request) -> dict[str, Any]:
@@ -416,6 +468,13 @@ def create_app(
             }
         else:
             mobile_status = mobile_result
+        worker_status = request.app.state.worker.status()
+        runtime = deployment_report(
+            resolved_settings,
+            request.app.state.store,
+            worker_status,
+            app_version=APP_VERSION,
+        )
         return {
             "ok": True,
             "version": APP_VERSION,
@@ -432,6 +491,8 @@ def create_app(
             },
             "healing": request.app.state.healer.status(),
             "scheduler": request.app.state.scheduler.status(),
+            "worker": worker_status,
+            "runtime": runtime,
             "employees": len(EMPLOYEES),
             "tools": len(TOOL_SPECS),
             "tasks": request.app.state.store.count_tasks(),
@@ -842,7 +903,26 @@ def create_app(
     @app.get("/api/tasks")
     async def list_tasks(request: Request, limit: int = 20) -> dict[str, Any]:
         limit = min(max(limit, 1), 100)
-        return {"tasks": request.app.state.store.list_tasks(limit=limit)}
+        store = request.app.state.store
+        worker_status = request.app.state.worker.status()
+        tasks = store.list_tasks(limit=limit)
+        for task in tasks:
+            task["employees"] = presence_for_task(
+                store, task, worker_online=worker_status["online"]
+            )
+            checkpoint = store.get_checkpoint(task["id"])
+            task["checkpoint"] = (
+                {
+                    "status": checkpoint["status"],
+                    "next_step_idx": checkpoint["next_step_idx"],
+                    "completed_steps": checkpoint["completed_steps"],
+                    "resumed_count": checkpoint["resumed_count"],
+                    "heartbeat_at": checkpoint["heartbeat_at"],
+                }
+                if checkpoint
+                else None
+            )
+        return {"tasks": tasks, "worker": worker_status}
 
     @app.post("/api/tasks", status_code=202)
     async def create_task(payload: TaskCreate, request: Request) -> dict[str, Any]:
@@ -851,10 +931,20 @@ def create_app(
 
     @app.get("/api/tasks/{task_id}")
     async def get_task(task_id: str, request: Request) -> dict[str, Any]:
-        task = request.app.state.store.get_task(task_id)
+        store = request.app.state.store
+        task = store.get_task(task_id)
         if not task:
             raise HTTPException(status_code=404, detail="این کار پیدا نشد.")
-        return {"task": task, "steps": request.app.state.store.list_steps(task_id)}
+        worker_status = request.app.state.worker.status()
+        return {
+            "task": task,
+            "steps": store.list_steps(task_id),
+            "employees": presence_for_task(
+                store, task, worker_online=worker_status["online"]
+            ),
+            "checkpoint": store.get_checkpoint(task_id),
+            "worker": worker_status,
+        }
 
     @app.post("/api/tasks/{task_id}/cancel")
     async def cancel_task(task_id: str, request: Request) -> dict[str, Any]:

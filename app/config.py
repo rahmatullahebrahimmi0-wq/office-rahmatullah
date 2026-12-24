@@ -92,6 +92,12 @@ class Settings:
     max_steps: int = 8
     max_tool_rounds: int = 1
     server_port: int = 12000
+    worker_enabled: bool = True
+    worker_heartbeat_seconds: float = 15.0
+    worker_recover_on_start: bool = True
+    worker_max_resumes: int = 3
+    employee_available_seconds: float = 900.0
+    persistent_disk_path: str = ""
     self_heal_enabled: bool = True
     self_heal_auto_fix: bool = True
     self_heal_auto_push: bool = True
@@ -168,6 +174,14 @@ class Settings:
             request_timeout=_env_float("REQUEST_TIMEOUT", 120.0),
             max_steps=_env_int("OFFICE_MAX_STEPS", 8),
             server_port=_env_int("PORT", 12000),
+            worker_enabled=_env_bool("OFFICE_WORKER_ENABLED", True),
+            worker_heartbeat_seconds=_env_float("OFFICE_WORKER_HEARTBEAT_SECONDS", 15.0),
+            worker_recover_on_start=_env_bool("OFFICE_WORKER_RECOVER_ON_START", True),
+            worker_max_resumes=_env_int("OFFICE_WORKER_MAX_RESUMES", 3),
+            employee_available_seconds=_env_float("OFFICE_EMPLOYEE_AVAILABLE_SECONDS", 900.0),
+            persistent_disk_path=_env(
+                "OFFICE_PERSISTENT_DISK_PATH", os.getenv("RENDER_DISK_PATH", "")
+            ),
             self_heal_enabled=_env_bool("OFFICE_SELF_HEAL_ENABLED", True),
             self_heal_auto_fix=_env_bool("OFFICE_SELF_HEAL_AUTO_FIX", True),
             self_heal_auto_push=_env_bool("OFFICE_SELF_HEAL_AUTO_PUSH", True),

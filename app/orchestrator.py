@@ -60,6 +60,22 @@ class Plan:
             ],
         }
 
+    def state(self) -> dict[str, Any]:
+        """Full plan shape persisted in checkpoints so a restart can resume it."""
+        return {
+            "summary": self.summary,
+            "steps": [
+                {
+                    "agent_id": step.agent_id,
+                    "title": step.title,
+                    "instruction": step.instruction,
+                    "tool": step.tool,
+                    "tool_input": step.tool_input,
+                }
+                for step in self.steps
+            ],
+        }
+
 
 class EventBus:
     def __init__(self) -> None:
@@ -118,6 +134,8 @@ class Orchestrator:
         self.images = images
         self.mobile = mobile
         self.scheduler: Any = None
+        self.worker_id: str = "inline"
+        self._shutting_down = False
         self._running: dict[str, asyncio.Task] = {}
 
     # ----------------------------- lifecycle -----------------------------
@@ -126,6 +144,17 @@ class Orchestrator:
         task = self.store.create_task(prompt)
         self.launch(task["id"])
         return task
+
+    def resume(self, task_id: str) -> bool:
+        """Re-queue an interrupted task; run() resumes from its checkpoint."""
+        task = self.store.get_task(task_id)
+        if not task or task["status"] in {"completed", "failed", "cancelled"}:
+            return False
+        self.store.update_task(
+            task_id, status="queued", error="", started_at="", finished_at=""
+        )
+        self.launch(task_id)
+        return True
 
     def launch(self, task_id: str) -> None:
         task = self.store.get_task(task_id)
@@ -144,12 +173,14 @@ class Orchestrator:
         return False
 
     async def shutdown(self) -> None:
+        self._shutting_down = True
         runners = list(self._running.values())
         for runner in runners:
             runner.cancel()
         if runners:
             await asyncio.gather(*runners, return_exceptions=True)
         self._running.clear()
+        self._shutting_down = False
 
     async def run(self, task_id: str) -> None:
         task = self.store.get_task(task_id)
@@ -161,18 +192,61 @@ class Orchestrator:
         mobile_devices: set[str] = set()
 
         try:
-            plan = await self._make_plan(task)
-            self.store.update_task(
-                task_id,
-                summary=plan.summary,
-                plan_json=json.dumps(plan.public(), ensure_ascii=False),
-            )
-            self.bus.publish(task_id, "plan.created", {"plan": plan.public()})
-
+            checkpoint = self.store.get_checkpoint(task_id)
+            plan = _plan_from_state(checkpoint.get("plan") if checkpoint else None)
+            finished: set[int] = set()
+            in_flight: dict[int, dict[str, Any]] = {}
             reports: list[dict[str, str]] = []
-            for index, step in enumerate(plan.steps):
+            if plan is not None:
+                finished, reports, in_flight = self._resume_state(task_id)
+                self.store.update_task(
+                    task_id,
+                    summary=plan.summary,
+                    plan_json=json.dumps(plan.public(), ensure_ascii=False),
+                )
+                self.bus.publish(
+                    task_id,
+                    "plan.created",
+                    {
+                        "plan": plan.public(),
+                        "resumed": True,
+                        "finished_steps": sorted(finished),
+                    },
+                )
+            else:
+                plan = await self._make_plan(task)
+                self.store.update_task(
+                    task_id,
+                    summary=plan.summary,
+                    plan_json=json.dumps(plan.public(), ensure_ascii=False),
+                )
+                self.bus.publish(task_id, "plan.created", {"plan": plan.public()})
+                self.store.save_checkpoint(
+                    task_id,
+                    worker_id=self.worker_id,
+                    plan=plan.state(),
+                    completed=[],
+                    next_step_idx=1,
+                )
+
+            for index, step in enumerate(plan.steps, start=1):
+                if index in finished:
+                    continue
                 await self._run_step(
-                    task, plan, step, index, reports, mobile_devices
+                    task,
+                    plan,
+                    step,
+                    index - 1,
+                    reports,
+                    mobile_devices,
+                    existing_step=in_flight.get(index),
+                )
+                finished.add(index)
+                self.store.save_checkpoint(
+                    task_id,
+                    worker_id=self.worker_id,
+                    completed=sorted(finished),
+                    next_step_idx=index + 1,
                 )
                 await asyncio.sleep(0)
 
@@ -186,7 +260,9 @@ class Orchestrator:
                 finished_at=now_iso(),
                 duration_ms=duration_ms,
             )
+            self.store.clear_checkpoint(task_id)
             self.store.add_task_reply(task_id, final_answer)
+            self._remember_manager(task, final_answer)
             final_task = self.store.get_task(task_id)
             self.bus.publish(
                 task_id,
@@ -197,17 +273,30 @@ class Orchestrator:
                 },
             )
         except asyncio.CancelledError:
-            self.store.update_task(
-                task_id,
-                status="cancelled",
-                error="اجرای کار به‌دست کاربر متوقف شد.",
-                finished_at=now_iso(),
-                duration_ms=int((time.perf_counter() - started) * 1000),
-            )
-            self.store.add_task_reply(
-                task_id, "اجرای این کار به‌دست کاربر متوقف شد.", failed=True
-            )
-            self._publish_task(task_id, "task.cancelled")
+            if self._shutting_down:
+                # A graceful restart must not burn the checkpoint: leave the task
+                # queued so the cloud worker resumes it on the next boot.
+                self.store.update_task(
+                    task_id,
+                    status="queued",
+                    error="سرور در حال راه‌اندازی مجدد است؛ کار پس از بازگشت ادامه می‌یابد.",
+                    started_at="",
+                    finished_at="",
+                )
+                self._publish_task(task_id, "task.updated")
+            else:
+                self.store.update_task(
+                    task_id,
+                    status="cancelled",
+                    error="اجرای کار به‌دست کاربر متوقف شد.",
+                    finished_at=now_iso(),
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                )
+                self.store.clear_checkpoint(task_id)
+                self.store.add_task_reply(
+                    task_id, "اجرای این کار به‌دست کاربر متوقف شد.", failed=True
+                )
+                self._publish_task(task_id, "task.cancelled")
         except Exception as exc:  # noqa: BLE001 - task must always land in a final state
             logger.exception("Task %s failed", task_id)
             message = f"اجرای کار با خطا متوقف شد: {str(exc)[:400]}"
@@ -218,6 +307,7 @@ class Orchestrator:
                 finished_at=now_iso(),
                 duration_ms=int((time.perf_counter() - started) * 1000),
             )
+            self.store.clear_checkpoint(task_id)
             if self.healer:
                 self.healer.record_issue(
                     title="خطای سیستمی در اجرای کارمند",
@@ -241,6 +331,80 @@ class Orchestrator:
         task = self.store.get_task(task_id)
         if task:
             self.bus.publish(task_id, event_type, {"task": task})
+
+    def _resume_state(
+        self, task_id: str
+    ) -> tuple[set[int], list[dict[str, str]], dict[int, dict[str, Any]]]:
+        steps = self.store.list_steps(task_id)
+        finished: set[int] = set()
+        reports: list[dict[str, str]] = []
+        in_flight: dict[int, dict[str, Any]] = {}
+        for step in steps:
+            if step["status"] == "completed":
+                finished.add(step["idx"])
+                reports.append(
+                    {
+                        "agent": step["agent_name"],
+                        "title": step["title"],
+                        "report": step["report"],
+                    }
+                )
+            elif step["status"] == "failed":
+                finished.add(step["idx"])
+                reports.append(
+                    {
+                        "agent": step["agent_name"],
+                        "title": step["title"],
+                        "report": step["error"] or step["report"],
+                    }
+                )
+            else:
+                in_flight[step["idx"]] = step
+        return finished, reports, in_flight
+
+    def _remember_step(
+        self,
+        employee: Employee,
+        task: dict[str, Any],
+        step: PlanStep,
+        report: str,
+        tool: str,
+    ) -> None:
+        meta = {"task_id": task["id"], "step": step.title, "tool": tool}
+        try:
+            self.store.add_employee_memory(
+                employee.id, report, kind="step", task_id=task["id"], meta=meta
+            )
+            self.store.record_employee_message(
+                employee.id,
+                "assistant",
+                report,
+                title=f"گفتگوی {employee.name}",
+                task_id=task["id"],
+                meta=meta,
+            )
+        except Exception:  # noqa: BLE001 - memory must not break the task
+            logger.exception("Could not persist memory for %s", employee.id)
+
+    def _remember_manager(self, task: dict[str, Any], final_answer: str) -> None:
+        try:
+            self.store.add_employee_memory(
+                MANAGER.id,
+                final_answer,
+                kind="task",
+                task_id=task["id"],
+                meta={"prompt": truncate(task.get("prompt", ""), 400)},
+            )
+            self.store.record_employee_message(
+                MANAGER.id,
+                "assistant",
+                final_answer,
+                title=f"گفتگوی {MANAGER.name}",
+                task_id=task["id"],
+                meta={"kind": "task"},
+            )
+        except Exception:  # noqa: BLE001 - memory must not break the task
+            logger.exception("Could not persist manager memory")
 
     # ------------------------------ planning ------------------------------
 
@@ -375,25 +539,55 @@ class Orchestrator:
         index: int,
         reports: list[dict[str, str]],
         mobile_devices: set[str] | None = None,
+        existing_step: dict[str, Any] | None = None,
     ) -> None:
         if mobile_devices is None:
             mobile_devices = set()
         employee = get_employee(step.agent_id)
         tool = step.tool if step.tool in employee.tools else ""
         tool_input = self._fill_placeholders(step.tool_input, reports, task["prompt"])
-        record = self.store.create_step(
-            task_id=task["id"],
-            idx=index + 1,
-            agent_id=employee.id,
-            agent_name=employee.name,
-            title=step.title,
-            instruction=step.instruction,
-            tool=tool,
-            tool_input=tool_input,
-        )
+        if existing_step:
+            record = existing_step
+            self.store.update_step(
+                record["id"],
+                status="running",
+                tool=tool,
+                tool_input=json.dumps(tool_input, ensure_ascii=False),
+                error="",
+                tool_ok=None,
+                tool_summary="",
+                tool_detail="",
+                report="",
+                started_at=now_iso(),
+                finished_at="",
+                duration_ms=0,
+            )
+            record = self.store.get_step(record["id"]) or record
+        else:
+            record = self.store.create_step(
+                task_id=task["id"],
+                idx=index + 1,
+                agent_id=employee.id,
+                agent_name=employee.name,
+                title=step.title,
+                instruction=step.instruction,
+                tool=tool,
+                tool_input=tool_input,
+            )
+            self.store.update_step(record["id"], status="running", started_at=now_iso())
+            record = self.store.get_step(record["id"]) or record
+            try:
+                self.store.record_employee_message(
+                    employee.id,
+                    "user",
+                    f"{step.title}\n\n{step.instruction}",
+                    title=f"گفتگوی {employee.name}",
+                    task_id=task["id"],
+                    meta={"kind": "assignment", "step": step.title},
+                )
+            except Exception:  # noqa: BLE001 - history must not break the task
+                logger.exception("Could not record assignment for %s", employee.id)
         step_started = time.perf_counter()
-        self.store.update_step(record["id"], status="running", started_at=now_iso())
-        record = self.store.get_step(record["id"]) or record
         self.bus.publish(task["id"], "step.started", {"step": record})
 
         tool_outcome = None
@@ -528,6 +722,7 @@ class Orchestrator:
         reports.append(
             {"agent": employee.name, "title": step.title, "report": report}
         )
+        self._remember_step(employee, task, step, report, tool)
 
     async def _ensure_mobile_power(self, task_id: str, device_id: str) -> str:
         if self.mobile is None:
@@ -604,6 +799,7 @@ class Orchestrator:
             "گزارش حداکثر ۳۵۰ کلمه و ساختارمند باشد. از تکرار دستور کاربر پرهیز کن."
         )
         memory = self._memory_block(reports)
+        long_term = self._long_term_memory(employee)
         tool_block = "این گام ابزار اجرایی ندارد؛ خروجی متنی خودت را ارائه بده."
         if tool and tool_outcome is not None:
             spec = TOOL_SPECS[tool]
@@ -625,6 +821,7 @@ class Orchestrator:
         user = (
             f"درخواست اصلی کاربر:\n{task['prompt']}\n\n"
             f"برنامهٔ مدیر: {plan.summary}\n\n"
+            f"حافظهٔ بلندمدت تو از کارهای قبلی:\n{long_term}\n\n"
             f"گزارش گام‌های قبلی:\n{memory or 'هنوز گامی اجرا نشده است.'}\n\n"
             f"گام فعلی {step.title}:\n{step.instruction}\n\n"
             f"{tool_block}\n\n"
@@ -721,6 +918,17 @@ class Orchestrator:
             )
         return "\n\n".join(lines)
 
+    def _long_term_memory(self, employee: Employee, limit: int = 5) -> str:
+        try:
+            items = self.store.list_employee_memory(employee.id, limit=limit)
+        except Exception:  # noqa: BLE001 - memory is best-effort context
+            return "حافظه در دسترس نیست."
+        if not items:
+            return "هنوز حافظه‌ای ثبت نشده است."
+        return "\n".join(
+            f"- {truncate(item['content'], 300)}" for item in reversed(items)
+        )
+
     def _fill_placeholders(
         self,
         value: Any,
@@ -755,6 +963,40 @@ class Orchestrator:
             return match.group(0)
 
         return re.sub(r"\{\{\s*([^{}]+?)\s*\}\}", replace, value)
+
+
+def _plan_from_state(data: Any) -> Plan | None:
+    if not isinstance(data, dict):
+        return None
+    raw_steps = data.get("steps")
+    if not isinstance(raw_steps, list) or not raw_steps:
+        return None
+    steps: list[PlanStep] = []
+    for raw in raw_steps:
+        if not isinstance(raw, dict):
+            continue
+        agent = get_employee(str(raw.get("agent_id") or raw.get("agent") or ""))
+        tool = str(raw.get("tool") or "").strip().lower()
+        if tool not in agent.tools:
+            tool = ""
+        tool_input = raw.get("tool_input")
+        if not isinstance(tool_input, dict):
+            tool_input = {}
+        instruction = str(raw.get("instruction") or raw.get("title") or "").strip()
+        title = str(raw.get("title") or "").strip() or truncate(instruction, 60) or "اجرای گام"
+        steps.append(
+            PlanStep(
+                agent_id=agent.id,
+                title=title,
+                instruction=instruction or title,
+                tool=tool,
+                tool_input=tool_input,
+            )
+        )
+    if not steps:
+        return None
+    summary = str(data.get("summary") or "").strip() or "؛ ".join(step.title for step in steps)
+    return Plan(summary=truncate(summary, 300), steps=steps)
 
 
 def _fallback_plan(prompt: str, max_steps: int) -> Plan:
