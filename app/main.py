@@ -41,7 +41,7 @@ logging.basicConfig(
 logger = logging.getLogger("office")
 
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
@@ -460,6 +460,43 @@ def create_app(
             "worker": worker_status,
             "generated_at": now_iso(),
         }
+
+    @app.get("/api/employees/stream")
+    async def employees_stream(request: Request, once: bool = False) -> StreamingResponse:
+        async def event_stream() -> AsyncIterator[str]:
+            while True:
+                if await request.is_disconnected():
+                    break
+                worker_status = request.app.state.worker.status()
+                presence = collect_presence(
+                    request.app.state.store,
+                    worker_online=worker_status["online"],
+                    available_seconds=resolved_settings.employee_available_seconds,
+                )
+                items = []
+                for employee in employees_public():
+                    merged = dict(employee)
+                    merged.update(presence.get(employee["id"], {}))
+                    items.append(merged)
+                payload = {
+                    "employees": items,
+                    "worker": worker_status,
+                    "generated_at": now_iso(),
+                }
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                if once:
+                    break
+                await asyncio.sleep(2.0)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.get("/api/employees/{employee_id}")
     async def employee_detail(employee_id: str, request: Request) -> dict[str, Any]:

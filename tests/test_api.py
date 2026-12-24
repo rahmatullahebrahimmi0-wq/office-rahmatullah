@@ -115,6 +115,19 @@ def test_employees_and_status(client):
     assert status["scheduler"]["timezone"] == "Asia/Tehran"
 
 
+def test_employees_stream_once(client):
+    test_client, _llm = client
+    response = test_client.get("/api/employees/stream?once=true")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.text.startswith("data: ")
+    payload = json.loads(response.text.split("data: ", 1)[1].strip())
+    assert len(payload["employees"]) == 7
+    assert payload["employees"][0]["status"] in {
+        "AVAILABLE", "IDLE", "THINKING", "WORKING", "WAITING", "ERROR", "OFFLINE",
+    }
+
+
 def test_task_lifecycle_and_sse(client):
     test_client, _llm = client
     response = test_client.post("/api/tasks", json={"prompt": "یک متن کوتاه بنویس"})

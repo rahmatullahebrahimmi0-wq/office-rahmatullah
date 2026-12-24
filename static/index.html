@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/styles.css?v=3.2">
+  <link rel="stylesheet" href="/static/styles.css?v=4.0">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 </head>
@@ -214,6 +214,7 @@
             <p class="muted">مدیر نقشه می‌سازد، کارمندان اجرا می‌کنند و هر گزارش همین‌جا زنده می‌رسد.</p>
           </div>
           <div class="heading-actions">
+            <button class="btn btn-ghost" id="chatOpenStudio" type="button" data-nav="employees">استودیوی ۳بعدی</button>
             <button class="btn btn-ghost" id="chatHistoryToggle" type="button">گفتگوها</button>
             <button class="btn btn-gold" id="chatNew" type="button">گفتگوی جدید</button>
           </div>
@@ -338,15 +339,33 @@
         <section class="panel office-3d-panel">
           <header class="panel-heading">
             <div>
-              <span class="eyebrow">محیط سه‌بعدی Three.js</span>
-              <h2>اتاق کار هوشمند رحمت‌الله (۷ میز و آواتار کارمندان)</h2>
+              <span class="eyebrow">استودیوی سه‌بعدی Three.js</span>
+              <h2>دفتر مرکزی هوش مصنوعی رحمت‌الله (۸ زون، ۷ کارمند)</h2>
             </div>
             <span class="badge" id="office3dStatus">آماده</span>
           </header>
-          <div id="office3dContainer" style="width: 100%; height: clamp(320px, 46vh, 480px); position: relative; border-radius: 16px; overflow: hidden; background: #030712; border: 1px solid rgba(217,180,91,0.2);">
-            <div id="office3dOverlay" style="position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: 92%; text-align: center; color: #d9b45b; font-size: 12px; line-height: 1.7; background: rgba(5,11,23,0.82); padding: 6px 16px; border-radius: 99px; pointer-events: none; border: 1px solid rgba(217,180,91,0.28); backdrop-filter: blur(8px);">
-              چرخش با لمس/ماوس · کلیک روی هر میز برای دیدن گزارش کار و ابزارهای کارمند
+          <div class="office3d-toolbar" role="toolbar" aria-label="کنترل استودیوی سه‌بعدی">
+            <div class="office3d-toolbar-group">
+              <button class="btn btn-ghost btn-xs" id="office3dReception" type="button">بازگشت به پذیرش</button>
+              <button class="btn btn-ghost btn-xs" id="office3dFullscreen" type="button">تمام‌صفحه</button>
+              <button class="btn btn-gold btn-xs" id="office3dModeToggle" type="button">۲D چت</button>
+              <label class="office3d-quality">کیفیت
+                <select id="office3dQuality">
+                  <option value="low">سبک</option>
+                  <option value="balanced" selected>متعادل</option>
+                  <option value="high">بالا</option>
+                </select>
+              </label>
+              <span class="office3d-fps" id="office3dFps">۳۰ FPS</span>
             </div>
+            <div class="office3d-teleport" id="office3dTeleportBar"></div>
+          </div>
+          <div id="office3dContainer" style="width: 100%; height: clamp(340px, 52vh, 560px); position: relative; border-radius: 16px; overflow: hidden; background: #030712; border: 1px solid rgba(217,180,91,0.2);">
+            <div id="office3dOverlay" style="position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: 92%; text-align: center; color: #d9b45b; font-size: 12px; line-height: 1.7; background: rgba(5,11,23,0.82); padding: 6px 16px; border-radius: 99px; pointer-events: none; border: 1px solid rgba(217,180,91,0.28); backdrop-filter: blur(8px);">
+              یک‌انگشتی بچرخانید · دو‌انگشتی زوم/جابه‌جایی · روی میز هر کارمند بزنید
+            </div>
+            <div id="office3dJoystick" class="office3d-joystick" hidden aria-hidden="true"><span class="office3d-joystick-knob"></span></div>
+            <div id="office3dFallback2d" class="office3d-fallback2d" hidden></div>
           </div>
         </section>
 
@@ -750,6 +769,6 @@
   </div>
 
   <noscript><div class="noscript">برای استفاده از دفتر هوشمند، جاوااسکریپت مرورگر را فعال کنید.</div></noscript>
-  <script src="/static/app.js?v=3.2" defer></script>
+  <script src="/static/app.js?v=4.0" defer></script>
 </body>
 </html>
