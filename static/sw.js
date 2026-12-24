@@ -1,5 +1,5 @@
-const CACHE = "office-rahmatullah-v4";
-const SHELL = ["/", "/static/styles.css?v=3.1", "/static/app.js?v=3.1", "/static/icon-192.svg", "/manifest.webmanifest"];
+const CACHE = "office-rahmatullah-v5";
+const SHELL = ["/", "/static/styles.css?v=3.2", "/static/app.js?v=3.2", "/static/icon-192.svg", "/manifest.webmanifest"];
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });

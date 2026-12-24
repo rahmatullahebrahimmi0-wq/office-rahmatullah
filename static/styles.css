@@ -1057,3 +1057,37 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
 .conversation-item:hover .conversation-tools, .conversation-item:focus-within .conversation-tools { opacity: 1; }
 .conversation-tools button { border: 0; background: transparent; color: var(--muted); font-size: 11px; padding: 1px 3px; }
 .conversation-tools button:hover { color: var(--gold-bright); }
+
+/* ------------------------------ 3D office ------------------------------ */
+.office-3d-panel { padding: 18px; }
+.office-3d-panel .panel-heading { margin-bottom: 14px; }
+#office3dContainer { cursor: grab; }
+#office3dContainer:active { cursor: grabbing; }
+.office3d-fallback {
+  display: grid; place-items: center; height: 100%; padding: 24px;
+  color: var(--muted); font-size: 13px; text-align: center; line-height: 1.9;
+}
+.employee-card { cursor: pointer; transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease; }
+.employee-card:hover { transform: translateY(-2px); border-color: rgba(217, 180, 91, 0.4); }
+
+/* ------------------------------ employee modal ------------------------------ */
+.employee-modal[hidden] { display: none !important; }
+.employee-modal-box { padding: 24px; }
+.employee-modal-head { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; padding-inline-end: 44px; }
+.employee-modal-head h2 { margin: 2px 0 0; font-size: 19px; }
+.employee-modal-avatar {
+  width: 52px; height: 52px; font-size: 20px; border-radius: 16px;
+  background: radial-gradient(circle at 30% 25%, rgba(217, 180, 91, 0.28), rgba(9, 23, 41, 0.95));
+  border: 1px solid var(--gold-line); display: grid; place-items: center;
+}
+.employee-modal-status { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+.employee-modal-block { margin-top: 18px; }
+.employee-modal-block .eyebrow { display: block; margin-bottom: 8px; }
+.employee-tool-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.employee-tool-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; border-radius: var(--radius-sm);
+  border: 1px solid var(--line-soft); background: rgba(9, 23, 41, 0.6); font-size: 12px;
+}
+.employee-tool-list li code { color: var(--gold-bright); font-size: 11px; direction: ltr; }
+.employee-modal .healing-issues { max-height: 300px; overflow-y: auto; }

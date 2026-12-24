@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import replace
 
@@ -134,7 +135,7 @@ def test_pwa_routes_are_available(settings):
         assert manifest.json()["display"] == "standalone"
         worker = client.get("/sw.js")
         assert worker.status_code == 200
-        assert "office-rahmatullah-v4" in worker.text
+        assert re.search(r'const CACHE = "office-rahmatullah-v\d+"', worker.text)
 
 
 def test_streaming_chat_persists_final_reply(settings):

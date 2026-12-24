@@ -50,6 +50,11 @@
     stepCount: $("#stepCount"),
     timeline: $("#timeline"),
     employeesRefresh: $("#employeesRefresh"),
+    office3dContainer: $("#office3dContainer"),
+    office3dStatus: $("#office3dStatus"),
+    employeeModal: $("#employeeModal"),
+    employeeModalClose: $("#employeeModalClose"),
+    employeeModalBody: $("#employeeModalBody"),
     employeeChartTotal: $("#employeeChartTotal"),
     employeeActivityChart: $("#employeeActivityChart"),
     employeeGrid: $("#employeeGrid"),
@@ -600,11 +605,14 @@
       }
     }
     window.scrollTo({ top: 0, behavior: "smooth" });
+    if (target !== "employees") office3d.visible = false;
     if (target === "stats") loadStats();
     if (target === "employees") {
       loadStats();
       renderEmployeeGrid();
       renderEmployeeTable();
+      openOffice3D();
+      syncLiveEmployees();
     }
     if (target === "cinema") loadCinema();
     if (target === "healing") loadHealing();
@@ -640,6 +648,9 @@
     window.setInterval(loadStatus, 60000);
     window.setInterval(loadStats, 45000);
     window.setInterval(loadHealing, 30000);
+    window.setInterval(() => {
+      if (state.view === "employees") syncLiveEmployees();
+    }, 20000);
     window.addEventListener("hashchange", () => {
       const next = window.location.hash.replace("#", "") || "home";
       if (next !== state.view) setView(next, { updateHash: false });
@@ -670,6 +681,11 @@
 
   function bindEvents() {
     document.addEventListener("click", (event) => {
+      const employeeCard = event.target.closest(".employee-card[data-employee]");
+      if (employeeCard) {
+        openEmployeeModal(employeeCard.dataset.employee);
+        return;
+      }
       const nav = event.target.closest("[data-nav]");
       if (nav) {
         event.preventDefault();
@@ -888,7 +904,17 @@
     els.employeesRefresh.addEventListener("click", () => {
       loadStats();
       loadEmployees();
+      syncLiveEmployees();
       toast("وضعیت کارمندان تازه شد.", "success");
+    });
+    if (els.employeeModalClose) els.employeeModalClose.addEventListener("click", closeEmployeeModal);
+    if (els.employeeModal) {
+      els.employeeModal.addEventListener("click", (event) => {
+        if (event.target === els.employeeModal) closeEmployeeModal();
+      });
+    }
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && els.employeeModal && !els.employeeModal.hidden) closeEmployeeModal();
     });
     els.statsRefresh.addEventListener("click", loadStats);
     els.settingsRefresh.addEventListener("click", loadStatus);
@@ -949,6 +975,7 @@
     renderEmployeeGrid();
     renderEmployeeTable();
     renderEmployeeChart();
+    if (office3d.ready) buildOfficeDesks();
   }
 
   function renderHealing(data) {
@@ -1656,6 +1683,7 @@
   function setEmployeeLive(agentId, status, activity = "", progress = 0) {
     if (!agentId) return;
     state.liveEmployees.set(agentId, { status, activity, progress });
+    setOfficeEmployeeStatus(agentId, status);
     const card = document.querySelector(`.employee-card[data-employee="${agentId}"]`);
     if (!card) {
       renderEmployeeGrid();
@@ -1682,6 +1710,660 @@
     state.liveEmployees.clear();
     renderEmployeeGrid();
     renderEmployeeTable();
+  }
+
+  // ------------------------------ 3D office (Three.js) ------------------------------
+
+  const office3d = {
+    ready: false,
+    visible: false,
+    scene: null,
+    camera: null,
+    renderer: null,
+    controls: null,
+    raycaster: null,
+    pointer: null,
+    clock: null,
+    desks: new Map(),
+    pickables: [],
+    statuses: new Map(),
+    deskLayer: null,
+    core: null,
+    raf: 0,
+    observer: null,
+    pointerStart: null,
+    hoverPending: null,
+  };
+
+  const OFFICE_RADIUS = 5.9;
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function shortEmployeeName(name) {
+    const words = String(name || "").trim().split(/\s+/).slice(0, 2).join(" ");
+    return words.replace(/[،,:]+$/, "").replace(/\s+و$/, "");
+  }
+
+  function deskLabelTexture(text, accent) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 128;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.fillStyle = "rgba(5, 11, 23, 0.82)";
+    roundRectPath(ctx, 4, 4, 504, 120, 30);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    roundRectPath(ctx, 4, 4, 504, 120, 30);
+    ctx.stroke();
+    ctx.fillStyle = "#f7f2e6";
+    ctx.font = "700 58px Vazirmatn, Tahoma, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.direction = "rtl";
+    ctx.fillText(text, 256, 68, 460);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.anisotropy = 4;
+    return texture;
+  }
+
+  function buildDesk(employee, index) {
+    const accent = new THREE.Color(employee.accent || "#d9b45b");
+    const angle = (index / 7) * Math.PI * 2 + Math.PI / 2;
+    const group = new THREE.Group();
+    group.position.set(Math.cos(angle) * OFFICE_RADIUS, 0, Math.sin(angle) * OFFICE_RADIUS);
+    group.lookAt(0, 0, 0);
+    group.userData.agentId = employee.id;
+
+    const wood = new THREE.MeshStandardMaterial({ color: 0x1b2740, roughness: 0.62, metalness: 0.28 });
+    const woodDark = new THREE.MeshStandardMaterial({ color: 0x121c30, roughness: 0.78, metalness: 0.2 });
+    const gold = new THREE.MeshStandardMaterial({
+      color: 0xd9b45b,
+      roughness: 0.32,
+      metalness: 0.85,
+      emissive: accent,
+      emissiveIntensity: 0.32,
+    });
+    const fabric = new THREE.MeshStandardMaterial({ color: 0x0e1928, roughness: 0.9, metalness: 0.05 });
+
+    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.1, 40), woodDark);
+    pedestal.position.y = 0.05;
+    group.add(pedestal);
+
+    const top = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.13, 1.25), wood);
+    top.position.y = 0.8;
+    group.add(top);
+
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(2.54, 0.03, 1.29), gold);
+    edge.position.y = 0.87;
+    group.add(edge);
+
+    [-1.1, 1.1].forEach((x) => {
+      [-0.5, 0.5].forEach((z) => {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.75, 0.1), woodDark);
+        leg.position.set(x, 0.4, z);
+        group.add(leg);
+      });
+    });
+
+    const monitor = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.62, 0.07), woodDark);
+    monitor.position.set(0, 1.35, -0.42);
+    monitor.rotation.x = -0.08;
+    group.add(monitor);
+
+    const screenMaterial = new THREE.MeshStandardMaterial({
+      color: 0x040c18,
+      emissive: accent,
+      emissiveIntensity: 0.22,
+      roughness: 0.4,
+      metalness: 0.1,
+    });
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.94, 0.52), screenMaterial);
+    screen.position.set(0, 1.35, -0.375);
+    screen.rotation.x = -0.08;
+    group.add(screen);
+
+    const stand = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.3, 0.12), woodDark);
+    stand.position.set(0, 0.99, -0.44);
+    group.add(stand);
+
+    const keyboard = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.04, 0.2), woodDark);
+    keyboard.position.set(0, 0.88, 0.16);
+    group.add(keyboard);
+
+    const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.09, 24), fabric);
+    seat.position.set(0, 0.5, 1.05);
+    group.add(seat);
+
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.72, 0.09), fabric);
+    back.position.set(0, 0.88, 1.36);
+    group.add(back);
+
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.33, 0.68, 22), gold.clone());
+    body.position.set(0, 1.02, 1.05);
+    group.add(body);
+
+    const shoulders = new THREE.Mesh(new THREE.SphereGeometry(0.27, 20, 14), gold.clone());
+    shoulders.position.set(0, 1.36, 1.05);
+    shoulders.scale.set(1.15, 0.6, 1);
+    group.add(shoulders);
+
+    const headBaseY = 1.62;
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 24, 18),
+      new THREE.MeshStandardMaterial({ color: 0xf1e3c8, roughness: 0.72, metalness: 0.05 }),
+    );
+    head.position.set(0, headBaseY, 1.05);
+    group.add(head);
+
+    const visor = new THREE.Mesh(
+      new THREE.BoxGeometry(0.34, 0.07, 0.06),
+      new THREE.MeshStandardMaterial({ color: 0x050d18, emissive: accent, emissiveIntensity: 1.4 }),
+    );
+    visor.position.set(0, headBaseY + 0.02, 0.86);
+    group.add(visor);
+
+    const ringMaterial = new THREE.MeshBasicMaterial({
+      color: accent,
+      transparent: true,
+      opacity: 0.16,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.32, 48, 1, 0, Math.PI * 1.6), ringMaterial);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.11;
+    group.add(ring);
+
+    const light = new THREE.PointLight(accent, 0.16, 6.5, 2);
+    light.position.set(0, 1.9, 0.35);
+    group.add(light);
+
+    const texture = deskLabelTexture(shortEmployeeName(employee.name || employee.id), `#${accent.getHexString()}`);
+    let label = null;
+    if (texture) {
+      const sprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false }),
+      );
+      sprite.scale.set(3.4, 0.85, 1);
+      sprite.position.set(0, 2.75, 0.4);
+      group.add(sprite);
+      label = sprite;
+    }
+
+    return {
+      id: employee.id,
+      group,
+      light,
+      ring,
+      screen,
+      screenMaterial,
+      body,
+      head,
+      headBaseY,
+      visor,
+      label,
+      accent,
+      energy: 0,
+      phase: index * 1.7,
+    };
+  }
+
+  function disposeDesk(desk) {
+    desk.group.traverse((node) => {
+      if (node.geometry) node.geometry.dispose();
+      const material = node.material;
+      if (Array.isArray(material)) material.forEach((item) => item.dispose());
+      else if (material) {
+        if (material.map) material.map.dispose();
+        material.dispose();
+      }
+    });
+    if (desk.group.parent) desk.group.parent.remove(desk.group);
+  }
+
+  function buildOfficeDesks() {
+    if (!office3d.ready) return;
+    office3d.desks.forEach((desk) => disposeDesk(desk));
+    office3d.desks.clear();
+    office3d.pickables = [];
+    const roster = state.employees.length ? state.employees : FALLBACK_EMPLOYEES;
+    roster.slice(0, 7).forEach((employee, index) => {
+      const desk = buildDesk(employee, index);
+      office3d.deskLayer.add(desk.group);
+      office3d.desks.set(employee.id, desk);
+      office3d.pickables.push(desk.group);
+    });
+    office3d.desks.forEach((desk, id) => {
+      const live = state.liveEmployees.get(id);
+      if (live) office3d.statuses.set(id, live.status);
+    });
+  }
+
+  function buildOfficeRoom() {
+    const scene = office3d.scene;
+
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(13, 64),
+      new THREE.MeshStandardMaterial({ color: 0x050c18, roughness: 0.92, metalness: 0.15 }),
+    );
+    floor.rotation.x = -Math.PI / 2;
+    scene.add(floor);
+
+    const grid = new THREE.GridHelper(26, 26, 0x1e2f4a, 0x101d31);
+    grid.position.y = 0.01;
+    scene.add(grid);
+
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(2.1, 2.35, 72),
+      new THREE.MeshBasicMaterial({
+        color: 0xd9b45b,
+        transparent: true,
+        opacity: 0.35,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = 0.03;
+    scene.add(halo);
+
+    const core = new THREE.Group();
+    const coreMaterial = new THREE.MeshStandardMaterial({
+      color: 0x0a1626,
+      emissive: 0xd9b45b,
+      emissiveIntensity: 0.5,
+      metalness: 0.7,
+      roughness: 0.3,
+      wireframe: true,
+    });
+    const inner = new THREE.Mesh(new THREE.IcosahedronGeometry(0.62, 1), coreMaterial);
+    core.add(inner);
+    const torusA = new THREE.Mesh(
+      new THREE.TorusGeometry(1.0, 0.02, 8, 64),
+      new THREE.MeshBasicMaterial({ color: 0xd9b45b, transparent: true, opacity: 0.55 }),
+    );
+    torusA.rotation.x = Math.PI / 2.4;
+    core.add(torusA);
+    const torusB = new THREE.Mesh(
+      new THREE.TorusGeometry(1.35, 0.014, 8, 64),
+      new THREE.MeshBasicMaterial({ color: 0x5b8def, transparent: true, opacity: 0.4 }),
+    );
+    torusB.rotation.x = Math.PI / 1.7;
+    torusB.rotation.y = Math.PI / 3;
+    core.add(torusB);
+    core.position.set(0, 1.5, 0);
+    scene.add(core);
+    office3d.core = { group: core, inner, torusA, torusB, material: coreMaterial };
+
+    scene.add(new THREE.HemisphereLight(0x3f5a82, 0x081222, 1.25));
+    const key = new THREE.DirectionalLight(0xf2d98c, 0.95);
+    key.position.set(6, 12, 8);
+    scene.add(key);
+    const rim = new THREE.DirectionalLight(0x2f6fed, 0.5);
+    rim.position.set(-9, 7, -7);
+    scene.add(rim);
+  }
+
+  function initOffice3D() {
+    const container = $("#office3dContainer");
+    const badge = $("#office3dStatus");
+    if (!container || office3d.ready) return;
+    if (!window.THREE) {
+      container.innerHTML = '<div class="office3d-fallback">کتابخانهٔ Three.js بارگذاری نشد. اتصال اینترنت را بررسی کنید؛ گزارش کارمندان در پایین همین صفحه در دسترس است.</div>';
+      if (badge) badge.textContent = "بدون Three.js";
+      return;
+    }
+
+    const width = container.clientWidth || 640;
+    const height = container.clientHeight || 460;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x03070f);
+    scene.fog = new THREE.Fog(0x03070f, 18, 34);
+
+    const camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 120);
+    camera.position.set(0, 9.8, 13.5);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: window.devicePixelRatio < 2,
+      alpha: false,
+      powerPreference: "high-performance",
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(width, height, false);
+    renderer.domElement.style.display = "block";
+    renderer.domElement.style.width = "100%";
+    renderer.domElement.style.height = "100%";
+    renderer.domElement.style.touchAction = "none";
+    container.insertBefore(renderer.domElement, container.firstChild);
+
+    office3d.scene = scene;
+    office3d.camera = camera;
+    office3d.renderer = renderer;
+    office3d.raycaster = new THREE.Raycaster();
+    office3d.pointer = new THREE.Vector2();
+    office3d.clock = new THREE.Clock();
+    office3d.ready = true;
+
+    if (window.THREE.OrbitControls) {
+      const controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.target.set(0, 1.2, 0);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.075;
+      controls.rotateSpeed = 0.55;
+      controls.zoomSpeed = 0.7;
+      controls.enablePan = false;
+      controls.minDistance = 8;
+      controls.maxDistance = 32;
+      controls.minPolarAngle = 0.35;
+      controls.maxPolarAngle = Math.PI / 2.35;
+      controls.autoRotate = true;
+      controls.autoRotateSpeed = 0.25;
+      controls.update();
+      office3d.controls = controls;
+    }
+
+    const deskLayer = new THREE.Group();
+    scene.add(deskLayer);
+    office3d.deskLayer = deskLayer;
+
+    buildOfficeRoom();
+    buildOfficeDesks();
+
+    const dom = renderer.domElement;
+    dom.addEventListener("pointerdown", (event) => {
+      office3d.pointerStart = { x: event.clientX, y: event.clientY, t: Date.now() };
+      if (office3d.controls?.autoRotate !== undefined) office3d.controls.autoRotate = false;
+    });
+    dom.addEventListener("pointerup", (event) => {
+      const start = office3d.pointerStart;
+      office3d.pointerStart = null;
+      if (!start) return;
+      const moved = Math.hypot(event.clientX - start.x, event.clientY - start.y);
+      if (moved > 14 || Date.now() - start.t > 900) return;
+      const agentId = pickOfficeAgent(event.clientX, event.clientY);
+      if (agentId) openEmployeeModal(agentId);
+    });
+    dom.addEventListener("pointerleave", () => {
+      office3d.pointerStart = null;
+      dom.style.cursor = "";
+    });
+    dom.addEventListener("pointermove", (event) => {
+      if (event.pointerType === "touch") return;
+      if (office3d.hoverPending) return;
+      office3d.hoverPending = window.requestAnimationFrame(() => {
+        office3d.hoverPending = null;
+        const agentId = pickOfficeAgent(event.clientX, event.clientY);
+        dom.style.cursor = agentId ? "pointer" : "grab";
+      });
+    });
+
+    if (window.ResizeObserver) {
+      office3d.observer = new ResizeObserver(() => resizeOffice3D());
+      office3d.observer.observe(container);
+    } else {
+      window.addEventListener("resize", resizeOffice3D);
+    }
+
+    if (badge) badge.textContent = "زنده";
+    office3d.visible = true;
+    animateOffice3D();
+  }
+
+  function resizeOffice3D() {
+    const container = $("#office3dContainer");
+    if (!container || !office3d.ready) return;
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (!width || !height) return;
+    office3d.camera.aspect = width / height;
+    office3d.camera.updateProjectionMatrix();
+    office3d.renderer.setSize(width, height, false);
+  }
+
+  function pickOfficeAgent(clientX, clientY) {
+    if (!office3d.ready) return "";
+    const rect = office3d.renderer.domElement.getBoundingClientRect();
+    office3d.pointer.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    office3d.raycaster.setFromCamera(office3d.pointer, office3d.camera);
+    const hits = office3d.raycaster.intersectObjects(office3d.pickables, true);
+    for (const hit of hits) {
+      let node = hit.object;
+      while (node && !node.userData?.agentId) node = node.parent;
+      if (node?.userData?.agentId) return node.userData.agentId;
+    }
+    return "";
+  }
+
+  function isOfficeEmployeeActive(status) {
+    return status === "working" || status === "planning" || status === "running";
+  }
+
+  function animateOffice3D() {
+    if (!office3d.ready || !office3d.visible) {
+      office3d.raf = 0;
+      return;
+    }
+    office3d.raf = window.requestAnimationFrame(animateOffice3D);
+    const t = office3d.clock.getElapsedTime();
+
+    office3d.desks.forEach((desk) => {
+      const status = office3d.statuses.get(desk.id) || "idle";
+      const active = isOfficeEmployeeActive(status);
+      const errored = status === "error";
+      const target = errored ? 0.42 : active ? 1 : 0;
+      desk.energy += (target - desk.energy) * 0.07;
+      const pulse = 0.5 + 0.5 * Math.sin(t * (errored ? 7.5 : 3.1) + desk.phase);
+
+      desk.light.intensity = 0.14 + desk.energy * (1.5 + pulse * 1.1);
+      desk.ring.material.opacity = 0.12 + desk.energy * (0.42 + pulse * 0.38);
+      desk.ring.rotation.z = t * (0.25 + desk.energy * 1.1) * (desk.phase % 2 > 1 ? -1 : 1);
+      desk.screenMaterial.emissiveIntensity = 0.2 + desk.energy * (1.1 + pulse * 1.2);
+      desk.screenMaterial.emissive.setHex(errored ? 0xff5a70 : desk.accent.getHex());
+      desk.visor.material.emissiveIntensity = 0.5 + desk.energy * (1.8 + pulse);
+
+      desk.body.rotation.y = active ? Math.sin(t * 2.6 + desk.phase) * 0.2 : desk.body.rotation.y * 0.92;
+      desk.head.position.y =
+        desk.headBaseY + (active ? Math.abs(Math.sin(t * 3.4 + desk.phase)) * 0.045 : 0);
+      if (active) {
+        desk.screen.position.z = -0.375 + Math.sin(t * 5 + desk.phase) * 0.004;
+      }
+    });
+
+    if (office3d.core) {
+      const { group, inner, torusA, torusB, material } = office3d.core;
+      inner.rotation.y = t * 0.4;
+      inner.rotation.x = t * 0.22;
+      torusA.rotation.z = t * 0.5;
+      torusB.rotation.z = -t * 0.34;
+      group.position.y = 1.5 + Math.sin(t * 0.9) * 0.08;
+      material.emissiveIntensity = 0.42 + Math.sin(t * 1.6) * 0.18;
+    }
+
+    if (office3d.controls) office3d.controls.update();
+    office3d.renderer.render(office3d.scene, office3d.camera);
+  }
+
+  function setOfficeEmployeeStatus(agentId, status) {
+    if (!agentId) return;
+    office3d.statuses.set(agentId, status);
+    if (!office3d.desks.has(agentId)) return;
+    const badge = $("#office3dStatus");
+    if (!badge) return;
+    const activeCount = [...office3d.statuses.values()].filter(isOfficeEmployeeActive).length;
+    badge.textContent = activeCount ? `${toFa(activeCount)} کارمند در حال کار` : "زنده";
+  }
+
+  function openOffice3D() {
+    initOffice3D();
+    office3d.visible = true;
+    resizeOffice3D();
+    if (!office3d.raf) animateOffice3D();
+  }
+
+  // ------------------------------ employee report modal ------------------------------
+
+  function closeEmployeeModal() {
+    if (!els.employeeModal) return;
+    els.employeeModal.hidden = true;
+    document.body.style.overflow = "";
+  }
+
+  async function openEmployeeModal(agentId) {
+    const employee = agentMeta(agentId);
+    const stats = employeeStatsMap().get(agentId) || {
+      steps: 0,
+      completed: 0,
+      tools_ok: 0,
+      tools_failed: 0,
+      duration_ms: 0,
+    };
+    const live = state.liveEmployees.get(agentId) || { status: "idle", activity: "", progress: 0 };
+    const progress = employeeProgress(employee, stats);
+    const toolList = (employee.tools || []).length
+      ? employee.tools.map((tool) => `<li><span>${escapeHtml(toolLabel(tool))}</span><code>${escapeHtml(tool)}</code></li>`).join("")
+      : '<li><span>ابزار اختصاصی ثبت نشده است</span><code>—</code></li>';
+    const skillList = (employee.skills || []).length
+      ? employee.skills.map((skill) => `<span class="schedule-chip">${escapeHtml(skill)}</span>`).join("")
+      : '<span class="muted small">مهارتی ثبت نشده است.</span>';
+
+    els.employeeModalBody.innerHTML = `
+      <div class="employee-modal-head" style="--accent:${escapeAttr(employee.accent || "#d9b45b")}">
+        <span class="employee-avatar employee-modal-avatar">${agentBadge(agentId)}</span>
+        <div>
+          <span class="eyebrow">پروندهٔ کارمند</span>
+          <h2>${escapeHtml(employee.name)}</h2>
+          <p class="muted small">${escapeHtml(employee.role || "")}</p>
+        </div>
+      </div>
+      <div class="employee-modal-status">
+        ${statusPill(live.status, EMPLOYEE_STATUS)}
+        <span class="muted small">${escapeHtml(live.activity || (live.status === "idle" ? "آمادهٔ دریافت کار" : ""))}</span>
+      </div>
+      <div class="employee-progress">
+        <div class="employee-progress-head"><span>پیشرفت</span><span>${toFa(progress)}٪</span></div>
+        <div class="employee-progress-track"><span class="employee-progress-fill" style="width:${progress}%"></span></div>
+      </div>
+      <div class="employee-metrics">
+        <div><strong>${toFa(stats.steps || 0)}</strong><span>گام</span></div>
+        <div><strong>${toFa(stats.completed || 0)}</strong><span>کامل</span></div>
+        <div><strong>${toFa(stats.tools_ok || 0)}</strong><span>ابزار موفق</span></div>
+        <div><strong>${fmtDuration(stats.steps ? Math.round((stats.duration_ms || 0) / stats.steps) : 0)}</strong><span>میانگین گام</span></div>
+      </div>
+      <section class="employee-modal-block">
+        <span class="eyebrow">مهارت‌ها</span>
+        <div class="bubble-suggestions">${skillList}</div>
+      </section>
+      <section class="employee-modal-block">
+        <span class="eyebrow">ابزارهای در اختیار</span>
+        <ul class="employee-tool-list">${toolList}</ul>
+      </section>
+      <section class="employee-modal-block">
+        <span class="eyebrow">گزارش کارهای اخیر</span>
+        <div id="employeeModalReports" class="healing-issues">
+          <p class="muted small">در حال خواندن گزارش‌ها…</p>
+        </div>
+      </section>`;
+    els.employeeModal.hidden = false;
+    document.body.style.overflow = "hidden";
+    loadEmployeeReports(agentId);
+  }
+
+  async function loadEmployeeReports(agentId) {
+    const target = $("#employeeModalReports");
+    if (!target) return;
+    let rows = [];
+    try {
+      const list = await api("/api/tasks?limit=8");
+      const tasks = (list.tasks || []).slice(0, 5);
+      const results = await Promise.all(
+        tasks.map((task) => api(`/api/tasks/${task.id}`).catch(() => null)),
+      );
+      results.forEach((result) => {
+        if (!result) return;
+        (result.steps || [])
+          .filter((step) => step.agent_id === agentId)
+          .forEach((step) => rows.push({ ...step, task_prompt: result.task?.prompt || "" }));
+      });
+      [...state.steps.values()]
+        .filter((step) => step.agent_id === agentId)
+        .forEach((step) => rows.push({ ...step, task_prompt: state.task?.prompt || "" }));
+    } catch {
+      target.innerHTML = '<p class="muted small">خواندن گزارش‌ها ممکن نشد؛ اتصال سرور را بررسی کنید.</p>';
+      return;
+    }
+    const seen = new Set();
+    rows = rows
+      .filter((row) => {
+        if (!row.id || seen.has(row.id)) return false;
+        seen.add(row.id);
+        return true;
+      })
+      .sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")))
+      .slice(0, 6);
+
+    if (!rows.length) {
+      target.innerHTML = '<p class="muted small">هنوز گامی برای این کارمند ثبت نشده است.</p>';
+      return;
+    }
+    target.innerHTML = rows
+      .map((row) => {
+        const badge = row.status === "completed"
+          ? '<span class="status-pill status-done">انجام شد</span>'
+          : row.status === "failed"
+            ? '<span class="status-pill status-error">خطا</span>'
+            : row.status === "running"
+              ? '<span class="status-pill status-working">در حال اجرا</span>'
+              : `<span class="status-pill status-idle">${escapeHtml(row.status || "—")}</span>`;
+        const report = row.report || row.tool_summary || row.error || row.title || "بدون گزارش";
+        return `<article class="healing-issue">
+          <header>
+            <div><strong>${escapeHtml(truncate(row.title || row.task_prompt || "گام کاری", 60))}</strong>
+            <span class="muted small">${escapeHtml(row.tool ? toolLabel(row.tool) : "بدون ابزار")} · ${escapeHtml(fmtDuration(row.duration_ms || 0))}</span></div>
+            ${badge}
+          </header>
+          <p class="muted small">${escapeHtml(truncate(report, 240))}</p>
+        </article>`;
+      })
+      .join("");
+  }
+
+  async function syncLiveEmployees() {
+    if (state.stream) return;
+    try {
+      const data = await api("/api/tasks?limit=6");
+      const tasks = (data.tasks || []).filter((task) => task.status === "running" || task.status === "queued");
+      if (!tasks.length) return;
+      const results = await Promise.all(
+        tasks.slice(0, 3).map((task) => api(`/api/tasks/${task.id}`).catch(() => null)),
+      );
+      results.forEach((result) => {
+        (result?.steps || []).forEach((step) => {
+          if (step.status === "running") setEmployeeLive(step.agent_id, "working", step.title || "در حال کار", 45);
+        });
+      });
+    } catch {
+      /* live sync is best-effort */
+    }
   }
 
   // ------------------------------ stats ------------------------------

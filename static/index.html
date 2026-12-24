@@ -15,7 +15,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/styles.css?v=3.1">
+  <link rel="stylesheet" href="/static/styles.css?v=3.2">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 </head>
 <body>
   <div class="scene" aria-hidden="true">
@@ -332,6 +334,21 @@
           </div>
           <button class="btn btn-ghost" id="employeesRefresh" type="button">به‌روزرسانی وضعیت</button>
         </div>
+
+        <section class="panel office-3d-panel">
+          <header class="panel-heading">
+            <div>
+              <span class="eyebrow">محیط سه‌بعدی Three.js</span>
+              <h2>اتاق کار هوشمند رحمت‌الله (۷ میز و آواتار کارمندان)</h2>
+            </div>
+            <span class="badge" id="office3dStatus">آماده</span>
+          </header>
+          <div id="office3dContainer" style="width: 100%; height: clamp(320px, 46vh, 480px); position: relative; border-radius: 16px; overflow: hidden; background: #030712; border: 1px solid rgba(217,180,91,0.2);">
+            <div id="office3dOverlay" style="position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: 92%; text-align: center; color: #d9b45b; font-size: 12px; line-height: 1.7; background: rgba(5,11,23,0.82); padding: 6px 16px; border-radius: 99px; pointer-events: none; border: 1px solid rgba(217,180,91,0.28); backdrop-filter: blur(8px);">
+              چرخش با لمس/ماوس · کلیک روی هر میز برای دیدن گزارش کار و ابزارهای کارمند
+            </div>
+          </div>
+        </section>
 
         <section class="panel activity-panel">
           <header class="panel-heading">
@@ -725,7 +742,14 @@
 
   <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
+  <div class="employee-modal" id="employeeModal" hidden style="position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: rgba(4,9,18,0.85); backdrop-filter: blur(12px); padding: 16px;">
+    <div class="employee-modal-box panel" style="width: 100%; max-width: 560px; max-height: 90vh; overflow-y: auto; position: relative; border: 1px solid var(--gold-line); box-shadow: var(--shadow);">
+      <button class="btn btn-ghost" id="employeeModalClose" type="button" style="position: absolute; top: 16px; left: 16px; width: 36px; height: 36px; padding: 0; border-radius: 50%;">✕</button>
+      <div id="employeeModalBody"></div>
+    </div>
+  </div>
+
   <noscript><div class="noscript">برای استفاده از دفتر هوشمند، جاوااسکریپت مرورگر را فعال کنید.</div></noscript>
-  <script src="/static/app.js?v=3.1" defer></script>
+  <script src="/static/app.js?v=3.2" defer></script>
 </body>
 </html>

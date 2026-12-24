@@ -76,6 +76,21 @@ def test_index_serves_persian_rtl_ui(client):
     assert "بررسی و ارتقای خودکار" in response.text
 
 
+def test_office_3d_scene_is_wired(client):
+    test_client, _llm = client
+    index = test_client.get("/").text
+    assert 'id="office3dContainer"' in index
+    assert "three.min.js" in index
+    assert "OrbitControls.js" in index
+    assert 'id="employeeModal"' in index
+
+    script = test_client.get("/static/app.js").text
+    assert "/api/employees" in script
+    assert "/api/tasks/${taskId}/events" in script
+    assert "setOfficeEmployeeStatus" in script
+    assert "openEmployeeModal" in script
+
+
 def test_employees_and_status(client):
     test_client, _llm = client
     employees = test_client.get("/api/employees").json()
