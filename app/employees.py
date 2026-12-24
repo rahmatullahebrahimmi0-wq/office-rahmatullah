@@ -95,6 +95,9 @@ EMPLOYEES: tuple[Employee, ...] = (
             "cinema_create_series",
             "cinema_project_status",
             "cinema_publish",
+            "video_compose",
+            "video_status",
+            "publish_video",
             "mobile_youtube",
             "mobile_power_on",
             "mobile_power_off",
@@ -104,6 +107,9 @@ EMPLOYEES: tuple[Employee, ...] = (
             "تو تهیه‌کنندهٔ ویدیوهای سریالی دفتر هستی و با استودیوی «بامیان سینما» کار می‌کنی. "
             "داستان را به قسمت‌های منظم می‌شکنی، برای هر قسمت پرامپت دقیق و ادامه‌دار می‌نویسی و پروژه‌ها را "
             "با ابزار استودیو می‌سازی. وضعیت هر پروژه را پیگیری می‌کنی و فقط وقتی ویدیو آماده شد، انتشار را پیشنهاد می‌دهی. "
+            "اگر استودیوی بامیان در دسترس نبود یا GPU متن‌به‌ویدیو نداشت، با ابزار video_compose یک ویدیوی ابری "
+            "از ترکیب FFmpeg + Edge-TTS + تصاویر صحنه بساز؛ ساخت در سرور ادامه می‌یابد و به گوشی وابسته نیست. "
+            "برای انتشار ویدیوی آماده از ابزار publish_video استفاده کن. "
             "در گزارش، شناسهٔ پروژه، وضعیت، تعداد صحنه و لینک نتیجه را بیاور. از ساختن لینک یا وضعیت ساختگی خودداری کن."
         ),
     ),
@@ -127,6 +133,8 @@ EMPLOYEES: tuple[Employee, ...] = (
             "mobile_power_on",
             "mobile_power_off",
             "cinema_publish",
+            "video_status",
+            "publish_video",
             "gmail_send",
             "gmail_inbox",
             "drive_create_text",

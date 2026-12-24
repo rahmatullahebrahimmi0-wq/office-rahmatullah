@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.composio_client import ComposioError
+from app.composio_client import ComposioError, Connection
 from app.llm import LLMReply, Transcription
 
 
@@ -88,6 +88,17 @@ class FakeComposio:
         if self.execute_error:
             raise self.execute_error
         return self.execute_data
+
+    @property
+    def configured(self) -> bool:
+        return True
+
+    async def get_connection(self, toolkit: str) -> Connection | None:
+        if not self.connected:
+            return None
+        return Connection(
+            toolkit=toolkit, account_id="ca_test", status="ACTIVE", user_id="test-user"
+        )
 
     async def status(self, force: bool = False) -> dict[str, Any]:
         connections = {}

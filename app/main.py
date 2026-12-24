@@ -22,13 +22,16 @@ from .employees import EMPLOYEE_MAP, EMPLOYEES, MANAGER, employees_public, get_e
 from .healing import HealingError, SelfHealingManager
 from .images import ImageStudio
 from .llm import LLMClient, LLMError
+from .media_worker import MediaWorker
 from .mobilerun import MobileRunClient
 from .orchestrator import EventBus, Orchestrator
 from .presence import collect as collect_presence, for_task as presence_for_task
+from .publishing import PublishError, PublishingQueue
 from .scheduler import ScheduleError, Scheduler, normalize_networks
 from .store import Store
 from .tools import TOOL_SPECS, tools_public
 from .utils import new_id, now_iso
+from .video_studio import VideoError, VideoStudio
 from .worker import CloudWorker, deployment_report
 
 logging.basicConfig(
@@ -38,7 +41,7 @@ logging.basicConfig(
 logger = logging.getLogger("office")
 
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
@@ -83,6 +86,46 @@ class MessageCreate(BaseModel):
         if not cleaned:
             raise ValueError("متن پیام خالی است.")
         return cleaned
+
+
+class VideoCreate(BaseModel):
+    prompt: str = Field(min_length=10, max_length=4000)
+    title: str = Field(default="", max_length=160)
+    scenes: int = Field(default=0, ge=0, le=6)
+
+    @field_validator("prompt")
+    @classmethod
+    def _clean_video_prompt(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 10:
+            raise ValueError("توضیح ویدیو باید حداقل ۱۰ نویسه باشد.")
+        return cleaned
+
+
+class PublishCreate(BaseModel):
+    target: Literal["youtube", "facebook", "telegram", "googledrive"]
+    video_job_id: str = Field(default="", max_length=80)
+    source_path: str = Field(default="", max_length=1000)
+    title: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=5000)
+    privacy: Literal["public", "private", "unlisted"] | None = None
+    chat_id: str = Field(default="", max_length=120)
+    page_id: str = Field(default="", max_length=120)
+    folder_id: str = Field(default="", max_length=200)
+    tags: list[str] = Field(default_factory=list, max_length=20)
+
+
+class VideoPublishRequest(BaseModel):
+    targets: list[Literal["youtube", "facebook", "telegram", "googledrive"]] = Field(
+        min_length=1, max_length=4
+    )
+    title: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=5000)
+    privacy: Literal["public", "private", "unlisted"] | None = None
+    chat_id: str = Field(default="", max_length=120)
+    page_id: str = Field(default="", max_length=120)
+    folder_id: str = Field(default="", max_length=200)
+    tags: list[str] = Field(default_factory=list, max_length=20)
 
 
 class ScheduleCreate(BaseModel):
@@ -148,6 +191,8 @@ def create_app(
     store: Store | None = None,
     bamyan: Any | None = None,
     healer: Any | None = None,
+    video_studio: Any | None = None,
+    publishing: Any | None = None,
 ) -> FastAPI:
     resolved_settings = settings or Settings.load()
     resolved_settings.ensure_dirs()
@@ -172,6 +217,24 @@ def create_app(
             llm=app.state.llm,
             bus=app.state.bus,
         )
+        app.state.video_studio = video_studio or VideoStudio(
+            settings=resolved_settings,
+            store=app.state.store,
+            images=app.state.images,
+            llm=app.state.llm,
+        )
+        app.state.publishing = publishing or PublishingQueue(
+            settings=resolved_settings,
+            store=app.state.store,
+            composio=app.state.composio,
+        )
+        app.state.media_worker = MediaWorker(
+            store=app.state.store,
+            settings=resolved_settings,
+            studio=app.state.video_studio,
+            publishing=app.state.publishing,
+            version=APP_VERSION,
+        )
         app.state.orchestrator = Orchestrator(
             settings=resolved_settings,
             store=app.state.store,
@@ -183,6 +246,7 @@ def create_app(
             healer=app.state.healer,
             images=app.state.images,
             mobile=app.state.mobile,
+            media=app.state.media_worker,
         )
         app.state.scheduler = Scheduler(
             store=app.state.store,
@@ -199,18 +263,21 @@ def create_app(
         )
         await app.state.scheduler.start()
         await app.state.worker.start()
+        await app.state.media_worker.start()
         warmup = getattr(app.state.llm, "warmup", None)
         if warmup:
             await warmup()
         logger.info(
-            "Office Rahmatullah ready | provider=%s | composio=%s | worker=%s",
+            "Office Rahmatullah ready | provider=%s | composio=%s | worker=%s | media=%s",
             app.state.llm.status().get("provider"),
             "configured" if resolved_settings.composio_api_key else "missing",
             "online" if app.state.worker.running else "offline",
+            "online" if app.state.media_worker.running else "offline",
         )
         try:
             yield
         finally:
+            await app.state.media_worker.stop()
             await app.state.worker.stop()
             await app.state.scheduler.stop()
             await app.state.orchestrator.shutdown()
@@ -351,11 +418,13 @@ def create_app(
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, Any]:
         worker_status = request.app.state.worker.status()
+        media_status = request.app.state.media_worker.status()
         runtime = deployment_report(
             resolved_settings,
             request.app.state.store,
             worker_status,
             app_version=APP_VERSION,
+            media_status=media_status,
         )
         return {
             "status": "ok",
@@ -363,6 +432,9 @@ def create_app(
             "now": now_iso(),
             "tasks": request.app.state.store.count_tasks(),
             "worker": worker_status,
+            "media_worker": media_status,
+            "video": request.app.state.video_studio.capabilities(),
+            "publishing": request.app.state.publishing.status(),
             "storage": runtime["storage"],
             "platform": runtime["platform"],
             "capabilities": runtime["capabilities"],
@@ -469,11 +541,13 @@ def create_app(
         else:
             mobile_status = mobile_result
         worker_status = request.app.state.worker.status()
+        media_status = request.app.state.media_worker.status()
         runtime = deployment_report(
             resolved_settings,
             request.app.state.store,
             worker_status,
             app_version=APP_VERSION,
+            media_status=media_status,
         )
         return {
             "ok": True,
@@ -492,6 +566,9 @@ def create_app(
             "healing": request.app.state.healer.status(),
             "scheduler": request.app.state.scheduler.status(),
             "worker": worker_status,
+            "media_worker": media_status,
+            "video": request.app.state.video_studio.capabilities(),
+            "publishing": request.app.state.publishing.status(),
             "runtime": runtime,
             "employees": len(EMPLOYEES),
             "tools": len(TOOL_SPECS),
@@ -1050,6 +1127,146 @@ def create_app(
     @app.get("/api/cinema/status")
     async def cinema_status(request: Request) -> dict[str, Any]:
         return {"status": await request.app.state.bamyan.status(force=True)}
+
+    @app.post("/api/videos", status_code=202)
+    async def create_video(payload: VideoCreate, request: Request) -> dict[str, Any]:
+        try:
+            job = request.app.state.video_studio.create_job(
+                prompt=payload.prompt,
+                title=payload.title,
+                scene_count=payload.scenes,
+            )
+        except VideoError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        return {"job_id": job["id"], "job": job}
+
+    @app.get("/api/videos")
+    async def list_videos(
+        request: Request, limit: int = 20, status: str = ""
+    ) -> dict[str, Any]:
+        limit = min(max(limit, 1), 100)
+        store = request.app.state.store
+        return {
+            "videos": store.list_video_jobs(limit=limit, status=status),
+            "counts": store.video_counts(),
+            "media_worker": request.app.state.media_worker.status(),
+        }
+
+    @app.get("/api/videos/{video_id}")
+    async def get_video(video_id: str, request: Request) -> dict[str, Any]:
+        job = request.app.state.store.get_video_job(video_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="این ویدیو پیدا نشد.")
+        return {"video": job}
+
+    @app.post("/api/videos/{video_id}/cancel")
+    async def cancel_video(video_id: str, request: Request) -> dict[str, Any]:
+        job = request.app.state.media_worker.cancel_video(video_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="این ویدیو پیدا نشد.")
+        return {"video": job}
+
+    @app.get("/api/videos/{video_id}/download")
+    async def download_video(video_id: str, request: Request) -> FileResponse:
+        job = request.app.state.store.get_video_job(video_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="این ویدیو پیدا نشد.")
+        if job["status"] != "completed" or not job["video_path"]:
+            raise HTTPException(
+                status_code=409, detail="این ویدیو هنوز کامل نشده است؛ دانلود ممکن نیست."
+            )
+        path = Path(job["video_path"])
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="فایل MP4 روی سرور پیدا نشد.")
+        return FileResponse(path, media_type="video/mp4", filename=f"{video_id}.mp4")
+
+    @app.post("/api/videos/{video_id}/publish", status_code=202)
+    async def publish_video(
+        video_id: str, payload: VideoPublishRequest, request: Request
+    ) -> dict[str, Any]:
+        jobs: list[dict[str, Any]] = []
+        try:
+            for target in dict.fromkeys(payload.targets):
+                jobs.append(
+                    request.app.state.publishing.create_job(
+                        target=target,
+                        video_job_id=video_id,
+                        title=payload.title,
+                        description=payload.description,
+                        privacy=payload.privacy or "",
+                        chat_id=payload.chat_id,
+                        page_id=payload.page_id,
+                        folder_id=payload.folder_id,
+                        tags=payload.tags,
+                    )
+                )
+        except PublishError as exc:
+            status_code = 409 if exc.code == "video_not_ready" else 400
+            raise HTTPException(status_code=status_code, detail=exc.message) from exc
+        return {
+            "jobs": jobs,
+            "queued": len(jobs),
+            "note": "کارها در صف پایدار ثبت شدند؛ وضعیت queued به معنی انتشار نیست.",
+        }
+
+    @app.post("/api/publish", status_code=202)
+    async def create_publish(payload: PublishCreate, request: Request) -> dict[str, Any]:
+        try:
+            job = request.app.state.publishing.create_job(
+                target=payload.target,
+                video_job_id=payload.video_job_id,
+                source_path=payload.source_path,
+                title=payload.title,
+                description=payload.description,
+                privacy=payload.privacy or "",
+                chat_id=payload.chat_id,
+                page_id=payload.page_id,
+                folder_id=payload.folder_id,
+                tags=payload.tags,
+            )
+        except PublishError as exc:
+            status_code = 409 if exc.code == "video_not_ready" else 400
+            raise HTTPException(status_code=status_code, detail=exc.message) from exc
+        return {"job_id": job["id"], "job": job}
+
+    @app.get("/api/publish")
+    async def list_publish(
+        request: Request, limit: int = 20, status: str = ""
+    ) -> dict[str, Any]:
+        limit = min(max(limit, 1), 100)
+        store = request.app.state.store
+        return {
+            "publish_jobs": store.list_publish_jobs(limit=limit, status=status),
+            "counts": store.publish_counts(),
+            "media_worker": request.app.state.media_worker.status(),
+        }
+
+    @app.get("/api/publish/{publish_id}")
+    async def get_publish(publish_id: str, request: Request) -> dict[str, Any]:
+        job = request.app.state.store.get_publish_job(publish_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="این کار انتشار پیدا نشد.")
+        return {"publish_job": job}
+
+    @app.post("/api/publish/{publish_id}/retry")
+    async def retry_publish(publish_id: str, request: Request) -> dict[str, Any]:
+        try:
+            job = request.app.state.media_worker.retry_publish(publish_id)
+        except PublishError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        if not job:
+            raise HTTPException(status_code=404, detail="این کار انتشار پیدا نشد.")
+        return {"publish_job": job}
+
+    @app.post("/api/publish/{publish_id}/cancel")
+    async def cancel_publish(publish_id: str, request: Request) -> dict[str, Any]:
+        try:
+            job = request.app.state.media_worker.cancel_publish(publish_id)
+        except PublishError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        if not job:
+            raise HTTPException(status_code=404, detail="این کار انتشار پیدا نشد.")
+        return {"publish_job": job}
 
     @app.get("/api/schedules")
     async def list_schedules(request: Request) -> dict[str, Any]:

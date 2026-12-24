@@ -204,6 +204,7 @@ def deployment_report(
     worker_status: dict[str, Any],
     *,
     app_version: str,
+    media_status: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Honest runtime/storage report, including Render free-tier limitations."""
     on_render = bool(
@@ -282,6 +283,62 @@ def deployment_report(
             ),
         }
     )
+    media = media_status or {}
+    studio = media.get("studio") or {}
+    limitations.append(
+        {
+            "code": "media_worker_in_process",
+            "severity": "high" if on_render and not persistent else "info",
+            "message": (
+                "کارگر رسانه (ساخت ویدیو و صف انتشار) داخل همان پروسهٔ وب اجرا می‌شود. "
+                "خواب سرویس Render، ساخت ویدیو را هم متوقف می‌کند و پس از بیدار شدن "
+                "از آخرین مرحلهٔ checkpoint ادامه می‌یابد."
+            ),
+        }
+    )
+    if not studio.get("ffmpeg"):
+        limitations.append(
+            {
+                "code": "ffmpeg_missing",
+                "severity": "high",
+                "message": (
+                    "FFmpeg روی این سرور پیدا نشد؛ ساخت MP4 شکست می‌خورد. "
+                    "Dockerfile بستهٔ ffmpeg را نصب می‌کند."
+                ),
+            }
+        )
+    limitations.append(
+        {
+            "code": "gpu_text_to_video_unavailable",
+            "severity": "info",
+            "message": (
+                "مدل GPU متن‌به‌ویدیو در این پروژه استفاده نمی‌شود؛ ویدیو از ترکیب "
+                "تصاویر صحنهٔ تولیدشده، گفتار Edge-TTS و FFmpeg ساخته می‌شود."
+            ),
+        }
+    )
+    limitations.append(
+        {
+            "code": "publish_requires_composio",
+            "severity": "info",
+            "message": (
+                "صف انتشار فقط با COMPOSIO_API_KEY و اتصال واقعی حساب هر شبکه اجرا می‌شود؛ "
+                "در غیر این صورت کارها با وضعیت blocked می‌مانند و هرگز published گزارش نمی‌شوند."
+            ),
+        }
+    )
+    if not persistent:
+        limitations.append(
+            {
+                "code": "video_storage_ephemeral",
+                "severity": "critical" if on_render else "high",
+                "message": (
+                    "فایل‌های MP4 در data/videos ذخیره می‌شوند. بدون دیسک پایدار، "
+                    "با ری‌استارت Render از بین می‌روند؛ متادیتای job در SQLite می‌ماند "
+                    "اما فایل قابل دانلود نخواهد بود."
+                ),
+            }
+        )
 
     return {
         "platform": "render" if on_render else "local",
@@ -302,10 +359,15 @@ def deployment_report(
                 "tasks": store.count_tasks(),
                 "checkpoints": store.count_checkpoints(),
                 "conversations": store.count_conversations(),
+                "video_jobs": store.count_video_jobs(),
+                "publish_jobs": store.count_publish_jobs(),
             },
         },
         "worker": worker_status,
-        "capabilities": _capabilities(settings, worker_status, on_render, persistent),
+        "media_worker": media_status or {},
+        "capabilities": _capabilities(
+            settings, worker_status, on_render, persistent, media_status or {}
+        ),
         "limitations": limitations,
         "checked_at": now_iso(),
     }
@@ -316,10 +378,17 @@ def _capabilities(
     worker_status: dict[str, Any],
     on_render: bool,
     persistent: bool,
+    media_status: dict[str, Any],
 ) -> list[dict[str, str]]:
     """Classify each feature from live configuration, never from guesses."""
     worker_online = bool(worker_status.get("online"))
     worker_enabled = bool(settings.worker_enabled)
+    studio = media_status.get("studio") or {}
+    ffmpeg = bool(studio.get("ffmpeg"))
+    edge_tts = bool(studio.get("edge_tts"))
+    video_enabled = bool(settings.video_enabled)
+    publishing = media_status.get("publishing") or {}
+    publish_ready = bool(publishing.get("configured"))
 
     def item(name: str, status: str, detail: str) -> dict[str, str]:
         return {"name": name, "status": status, "detail": detail}
@@ -375,6 +444,57 @@ def _capabilities(
             "self_healing",
             "REAL" if settings.self_heal_enabled else "DISABLED",
             "Self-healing runs tests before any auto-fix is published.",
+        ),
+        item(
+            "video_pipeline",
+            (
+                "DISABLED"
+                if not video_enabled
+                else ("REAL" if ffmpeg else "PARTIAL")
+            ),
+            (
+                "FFmpeg + Edge-TTS + generated scene images composition."
+                if ffmpeg
+                else "Script and images work, but FFmpeg is missing so no MP4 can be produced."
+            ),
+        ),
+        item(
+            "video_ffmpeg",
+            "REAL" if ffmpeg else "DISABLED",
+            f"FFmpeg binary: {settings.video_ffmpeg_bin}.",
+        ),
+        item(
+            "video_edge_tts",
+            "REAL" if edge_tts else "DISABLED",
+            "Edge-TTS narration; without it videos are produced silently.",
+        ),
+        item(
+            "gpu_text_to_video",
+            "DISABLED",
+            "No GPU text-to-video model is used; this pipeline composes scene images instead.",
+        ),
+        item(
+            "publishing_queue",
+            (
+                "DISABLED"
+                if not settings.publish_enabled
+                else ("REAL" if publish_ready else "PARTIAL")
+            ),
+            (
+                "Persistent queue verifies Composio credentials before executing."
+                if publish_ready
+                else "Queue persists, but COMPOSIO_API_KEY is missing so jobs stay blocked."
+            ),
+        ),
+        item(
+            "persistent_video_storage",
+            "REAL" if persistent else "DISABLED",
+            "Videos are stored under the data directory; durable only with a persistent disk.",
+        ),
+        item(
+            "facebook_video_upload",
+            "PARTIAL",
+            "The Facebook adapter publishes a text post with the title/description; it does not upload the MP4 as native video.",
         ),
         item("office_ui", "REAL", "2D and 3D office UI is served from /static."),
     ]

@@ -27,8 +27,10 @@ from .composio_client import ComposioClient, ComposioError
 from .config import Settings
 from .images import ImageError
 from .mobilerun import MobileRunError
+from .publishing import PublishError
 from .scheduler import ScheduleError
 from .utils import decode_bing_url, has_persian, html_to_text, truncate
+from .video_studio import VideoError
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,7 @@ class ToolContext:
     scheduler: Any = None
     images: Any = None
     mobile: Any = None
+    media: Any = None
 
     @property
     def task_dir(self) -> Path:
@@ -358,6 +361,49 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             },
             agents=("cinema", "social"),
             kind="bamyan",
+        ),
+        ToolSpec(
+            id="video_compose",
+            label="ساخت ویدیوی ابری",
+            description=(
+                "ساخت ویدیو در سرور با ترکیب FFmpeg + Edge-TTS + تصاویر صحنهٔ تولیدشده. "
+                "کار در پس‌زمینه ادامه می‌یابد و خروجی MP4 در فضای پایدار ذخیره می‌شود."
+            ),
+            fields={
+                "prompt": "موضوع و توضیح ویدیو (الزامی، حداقل ۱۰ نویسه)",
+                "title": "عنوان ویدیو (اختیاری)",
+                "scenes": "تعداد صحنه ۱ تا ۶ (اختیاری)",
+            },
+            agents=("cinema", "social"),
+            kind="video",
+        ),
+        ToolSpec(
+            id="video_status",
+            label="وضعیت ویدیوی ابری",
+            description="خواندن وضعیت یک ویدیوی در حال ساخت یا آماده، همراه با مرحله و خطاهای واقعی.",
+            fields={"job_id": "شناسهٔ ویدیو (الزامی)"},
+            agents=("cinema", "social"),
+            kind="video",
+        ),
+        ToolSpec(
+            id="publish_video",
+            label="صف انتشار ویدیو",
+            description=(
+                "افزودن ویدیوی آماده به صف انتشار یوتیوب، فیسبوک، تلگرام یا گوگل درایو. "
+                "پیش از اجرا اتصال واقعی Composio بررسی می‌شود."
+            ),
+            fields={
+                "video_job_id": "شناسهٔ ویدیوی completed (الزامی)",
+                "target": "youtube یا facebook یا telegram یا googledrive (الزامی)",
+                "title": "عنوان انتشار (اختیاری)",
+                "description": "توضیحات (اختیاری)",
+                "privacy": "public/private/unlisted (اختیاری)",
+                "chat_id": "چت تلگرام (اختیاری)",
+                "page_id": "شناسهٔ صفحهٔ فیسبوک (اختیاری)",
+                "folder_id": "پوشهٔ درایو (اختیاری)",
+            },
+            agents=("cinema", "social"),
+            kind="publish",
         ),
         ToolSpec(
             id="github_publish_project",
@@ -1657,6 +1703,115 @@ async def _cinema_publish(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome
 # --------------------------- social publishing ---------------------------
 
 
+async def _video_compose(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+    media = _require_media(ctx)
+    prompt = str(args.get("prompt") or "").strip()
+    title = str(args.get("title") or "").strip()
+    try:
+        scenes = int(args.get("scenes") or 0)
+    except (TypeError, ValueError):
+        scenes = 0
+    try:
+        job = media.create_video_job(
+            prompt=prompt,
+            title=title,
+            scene_count=scenes,
+            task_id=ctx.task_id,
+        )
+    except VideoError as exc:
+        return ToolOutcome(False, exc.message, detail=exc.hint)
+    detail = (
+        f"شناسه: {job['id']}\nوضعیت: {job['status']}\n"
+        f"مراحل: {' → '.join(job['plan'])}\n"
+        "ساخت در سرور ادامه دارد و به اتصال گوشی وابسته نیست؛ "
+        "با ابزار video_status وضعیت را پیگیری کنید."
+    )
+    return ToolOutcome(
+        True,
+        f"ویدیو در صف ساخت ابری قرار گرفت ({job['id']}).",
+        detail=detail,
+        payload=job,
+        meta={"video_job_id": job["id"]},
+    )
+
+
+async def _video_status(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+    media = _require_media(ctx)
+    job_id = str(args.get("job_id") or "").strip()
+    if not job_id:
+        return ToolOutcome(False, "شناسهٔ ویدیو لازم است.")
+    job = media.store.get_video_job(job_id)
+    if not job:
+        return ToolOutcome(False, "ویدیویی با این شناسه پیدا نشد.")
+    summary = (
+        f"وضعیت ویدیو {job_id}: {job['status']} — مرحلهٔ "
+        f"{job['stage'] or '—'} ({job['progress']}%)"
+    )
+    detail = json.dumps(
+        {
+            "id": job["id"],
+            "status": job["status"],
+            "stage": job["stage"],
+            "progress": job["progress"],
+            "voice_status": job["voice_status"],
+            "video_path": job["video_path"],
+            "error": job["error"],
+            "completed_stages": job["completed_stages"],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )[:3000]
+    return ToolOutcome(
+        True,
+        summary,
+        detail=detail,
+        payload=job,
+        meta={"video_job_id": job["id"], "status": job["status"]},
+    )
+
+
+async def _publish_video(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+    media = _require_media(ctx)
+    video_job_id = str(args.get("video_job_id") or "").strip()
+    target = str(args.get("target") or "").strip().lower()
+    if not video_job_id or not target:
+        return ToolOutcome(False, "شناسهٔ ویدیو و مقصد انتشار لازم است.")
+    try:
+        job = media.create_publish_job(
+            target=target,
+            video_job_id=video_job_id,
+            title=str(args.get("title") or "").strip(),
+            description=str(args.get("description") or "").strip(),
+            privacy=str(args.get("privacy") or "").strip(),
+            chat_id=str(args.get("chat_id") or "").strip(),
+            page_id=str(args.get("page_id") or "").strip(),
+            folder_id=str(args.get("folder_id") or "").strip(),
+            tags=_parse_list(args.get("tags")),
+        )
+    except PublishError as exc:
+        return ToolOutcome(False, exc.message, detail=exc.hint)
+    detail = (
+        f"شناسهٔ انتشار: {job['id']}\nمقصد: {target}\nوضعیت: {job['status']}\n"
+        "پیش از اجرا، اتصال واقعی Composio بررسی می‌شود؛ "
+        "وضعیت queued به معنی منتشرشدن نیست."
+    )
+    return ToolOutcome(
+        True,
+        f"انتشار در {target} به صف پایدار اضافه شد ({job['id']}).",
+        detail=detail,
+        payload=job,
+        meta={"publish_job_id": job["id"], "target": target},
+    )
+
+
+def _require_media(ctx: ToolContext) -> Any:
+    if ctx.media is None:
+        raise VideoError(
+            "سرویس رسانه (ساخت ویدیو و صف انتشار) در این اجرا تنظیم نشده است."
+        )
+    return ctx.media
+
+
 async def _facebook_post(args: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
     page_id = str(args.get("page_id") or ctx.settings.facebook_page_id or "").strip()
     message = str(args.get("message") or "").strip()
@@ -2058,6 +2213,9 @@ _HANDLERS: dict[str, Callable[[dict[str, Any], ToolContext], Awaitable[ToolOutco
     "cinema_create_series": _cinema_create_series,
     "cinema_project_status": _cinema_project_status,
     "cinema_publish": _cinema_publish,
+    "video_compose": _video_compose,
+    "video_status": _video_status,
+    "publish_video": _publish_video,
     "github_publish_project": _github_publish_project,
     "github_list_repos": _github_list_repos,
     "schedule_job": _schedule_job,

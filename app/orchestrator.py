@@ -122,6 +122,7 @@ class Orchestrator:
         healer: SelfHealingManager | None = None,
         images: Any = None,
         mobile: Any = None,
+        media: Any = None,
     ):
         self.settings = settings
         self.store = store
@@ -133,6 +134,7 @@ class Orchestrator:
         self.healer = healer
         self.images = images
         self.mobile = mobile
+        self.media = media
         self.scheduler: Any = None
         self.worker_id: str = "inline"
         self._shutting_down = False
@@ -601,6 +603,7 @@ class Orchestrator:
                 scheduler=self.scheduler,
                 images=self.images,
                 mobile=self.mobile,
+                media=self.media,
             )
             tool_outcome = None
             if tool in MOBILE_ACTION_TOOLS and self.settings.mobilerun_auto_power:

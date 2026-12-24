@@ -98,6 +98,20 @@ class Settings:
     worker_max_resumes: int = 3
     employee_available_seconds: float = 900.0
     persistent_disk_path: str = ""
+    video_enabled: bool = True
+    video_max_scenes: int = 3
+    video_scene_seconds: float = 6.0
+    video_max_resumes: int = 2
+    video_ffmpeg_bin: str = "ffmpeg"
+    video_resolution: str = "1280x720"
+    video_fps: int = 24
+    video_voice: str = "fa-IR-FaridNeural"
+    video_require_voice: bool = False
+    video_timeout: float = 600.0
+    media_worker_interval: float = 2.0
+    media_worker_heartbeat_seconds: float = 15.0
+    publish_enabled: bool = True
+    publish_max_attempts: int = 3
     self_heal_enabled: bool = True
     self_heal_auto_fix: bool = True
     self_heal_auto_push: bool = True
@@ -182,6 +196,22 @@ class Settings:
             persistent_disk_path=_env(
                 "OFFICE_PERSISTENT_DISK_PATH", os.getenv("RENDER_DISK_PATH", "")
             ),
+            video_enabled=_env_bool("OFFICE_VIDEO_ENABLED", True),
+            video_max_scenes=_env_int("OFFICE_VIDEO_MAX_SCENES", 3),
+            video_scene_seconds=_env_float("OFFICE_VIDEO_SCENE_SECONDS", 6.0),
+            video_max_resumes=_env_int("OFFICE_VIDEO_MAX_RESUMES", 2),
+            video_ffmpeg_bin=_env("OFFICE_VIDEO_FFMPEG_BIN", "ffmpeg"),
+            video_resolution=_env("OFFICE_VIDEO_RESOLUTION", "1280x720"),
+            video_fps=_env_int("OFFICE_VIDEO_FPS", 24),
+            video_voice=_env("OFFICE_VIDEO_VOICE", "fa-IR-FaridNeural"),
+            video_require_voice=_env_bool("OFFICE_VIDEO_REQUIRE_VOICE", False),
+            video_timeout=_env_float("OFFICE_VIDEO_TIMEOUT", 600.0),
+            media_worker_interval=_env_float("OFFICE_MEDIA_WORKER_INTERVAL", 2.0),
+            media_worker_heartbeat_seconds=_env_float(
+                "OFFICE_MEDIA_WORKER_HEARTBEAT_SECONDS", 15.0
+            ),
+            publish_enabled=_env_bool("OFFICE_PUBLISH_ENABLED", True),
+            publish_max_attempts=_env_int("OFFICE_PUBLISH_MAX_ATTEMPTS", 3),
             self_heal_enabled=_env_bool("OFFICE_SELF_HEAL_ENABLED", True),
             self_heal_auto_fix=_env_bool("OFFICE_SELF_HEAL_AUTO_FIX", True),
             self_heal_auto_push=_env_bool("OFFICE_SELF_HEAL_AUTO_PUSH", True),
@@ -208,6 +238,11 @@ class Settings:
     def workspace_dir(self) -> Path:
         return self.data_dir / "workspace"
 
+    @property
+    def videos_dir(self) -> Path:
+        return self.data_dir / "videos"
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
+        self.videos_dir.mkdir(parents=True, exist_ok=True)

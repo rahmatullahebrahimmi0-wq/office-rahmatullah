@@ -98,6 +98,60 @@ WORKER_FIELDS = {
     "updated_at",
 }
 
+VIDEO_FIELDS = {
+    "task_id",
+    "prompt",
+    "title",
+    "status",
+    "stage",
+    "progress",
+    "scene_count",
+    "plan_json",
+    "completed_json",
+    "next_stage_idx",
+    "script_json",
+    "assets_json",
+    "audio_path",
+    "video_path",
+    "manifest_path",
+    "pipeline",
+    "voice_status",
+    "worker_id",
+    "resumed_count",
+    "heartbeat_at",
+    "error",
+    "meta_json",
+    "updated_at",
+    "started_at",
+    "finished_at",
+    "duration_ms",
+}
+
+PUBLISH_FIELDS = {
+    "video_job_id",
+    "source_path",
+    "target",
+    "title",
+    "description",
+    "privacy",
+    "chat_id",
+    "page_id",
+    "folder_id",
+    "tags_json",
+    "status",
+    "provider",
+    "attempts",
+    "external_id",
+    "link",
+    "last_error",
+    "result_json",
+    "worker_id",
+    "heartbeat_at",
+    "updated_at",
+    "started_at",
+    "finished_at",
+}
+
 
 class Store:
     def __init__(self, path: Path):
@@ -267,6 +321,77 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_employee_memory_agent
                     ON employee_memory (agent_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS video_jobs (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT DEFAULT '',
+                    prompt TEXT NOT NULL,
+                    title TEXT DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    stage TEXT DEFAULT '',
+                    progress INTEGER NOT NULL DEFAULT 0,
+                    scene_count INTEGER NOT NULL DEFAULT 0,
+                    plan_json TEXT NOT NULL DEFAULT '[]',
+                    completed_json TEXT NOT NULL DEFAULT '[]',
+                    next_stage_idx INTEGER NOT NULL DEFAULT 0,
+                    script_json TEXT NOT NULL DEFAULT '[]',
+                    assets_json TEXT NOT NULL DEFAULT '[]',
+                    audio_path TEXT DEFAULT '',
+                    video_path TEXT DEFAULT '',
+                    manifest_path TEXT DEFAULT '',
+                    pipeline TEXT NOT NULL DEFAULT 'ffmpeg+edge-tts+generated-scenes',
+                    voice_status TEXT DEFAULT '',
+                    worker_id TEXT DEFAULT '',
+                    resumed_count INTEGER NOT NULL DEFAULT 0,
+                    heartbeat_at TEXT DEFAULT '',
+                    error TEXT DEFAULT '',
+                    meta_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    started_at TEXT DEFAULT '',
+                    finished_at TEXT DEFAULT '',
+                    duration_ms INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_video_jobs_status
+                    ON video_jobs (status, created_at);
+                CREATE TABLE IF NOT EXISTS publish_jobs (
+                    id TEXT PRIMARY KEY,
+                    video_job_id TEXT DEFAULT '',
+                    source_path TEXT DEFAULT '',
+                    target TEXT NOT NULL,
+                    title TEXT DEFAULT '',
+                    description TEXT DEFAULT '',
+                    privacy TEXT DEFAULT '',
+                    chat_id TEXT DEFAULT '',
+                    page_id TEXT DEFAULT '',
+                    folder_id TEXT DEFAULT '',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    provider TEXT NOT NULL DEFAULT 'composio',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    external_id TEXT DEFAULT '',
+                    link TEXT DEFAULT '',
+                    last_error TEXT DEFAULT '',
+                    result_json TEXT NOT NULL DEFAULT '{}',
+                    worker_id TEXT DEFAULT '',
+                    heartbeat_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    started_at TEXT DEFAULT '',
+                    finished_at TEXT DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_publish_jobs_status
+                    ON publish_jobs (status, created_at);
+                CREATE TABLE IF NOT EXISTS media_worker_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    worker_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'offline',
+                    pid INTEGER NOT NULL DEFAULT 0,
+                    version TEXT NOT NULL DEFAULT '',
+                    started_at TEXT DEFAULT '',
+                    heartbeat_at TEXT DEFAULT '',
+                    last_recovery_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             columns = {
@@ -1275,6 +1400,350 @@ class Store:
             item["task_created_at"] = row["task_created_at"] or ""
             steps.append(item)
         return steps
+
+
+    # ----------------------------- video jobs -----------------------------
+
+    def create_video_job(
+        self,
+        *,
+        prompt: str,
+        title: str = "",
+        task_id: str = "",
+        scene_count: int = 3,
+        plan: list[str] | None = None,
+        pipeline: str = "ffmpeg+edge-tts+generated-scenes",
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        job_id = new_id("vid_")
+        timestamp = now_iso()
+        stages = plan or ["script", "images", "voice", "compose", "finalize"]
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO video_jobs
+                    (id, task_id, prompt, title, status, scene_count, plan_json,
+                     pipeline, meta_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    task_id,
+                    prompt.strip(),
+                    title.strip(),
+                    int(scene_count),
+                    json.dumps(stages),
+                    pipeline,
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            self._conn.commit()
+        return self.get_video_job(job_id)
+
+    def get_video_job(self, job_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM video_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+        return _video_row(row) if row else None
+
+    def list_video_jobs(self, limit: int = 20, status: str = "") -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 100)
+        if status:
+            rows = self._conn.execute(
+                "SELECT * FROM video_jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                (status, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM video_jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [_video_row(row) for row in rows]
+
+    def update_video_job(self, job_id: str, **fields: Any) -> None:
+        clean = {key: value for key, value in fields.items() if key in VIDEO_FIELDS}
+        if not clean:
+            return
+        clean.setdefault("updated_at", now_iso())
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE video_jobs SET {assignments} WHERE id = ?",
+                (*clean.values(), job_id),
+            )
+            self._conn.commit()
+
+    def list_incomplete_video_jobs(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM video_jobs WHERE status IN ('queued', 'running') "
+            "ORDER BY created_at ASC"
+        ).fetchall()
+        return [_video_row(row) for row in rows]
+
+    def next_queued_video_job(self) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM video_jobs WHERE status = 'queued' "
+            "ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
+        return _video_row(row) if row else None
+
+    def bump_video_resumes(self, job_id: str) -> int:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE video_jobs SET resumed_count = resumed_count + 1, updated_at = ? "
+                "WHERE id = ?",
+                (now_iso(), job_id),
+            )
+            self._conn.commit()
+        job = self.get_video_job(job_id)
+        return int(job["resumed_count"]) if job else 0
+
+    def count_video_jobs(self, status: str = "") -> int:
+        if status:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM video_jobs WHERE status = ?", (status,)
+            ).fetchone()
+        else:
+            row = self._conn.execute("SELECT COUNT(*) AS total FROM video_jobs").fetchone()
+        return int(row["total"]) if row else 0
+
+    def video_counts(self) -> dict[str, int]:
+        rows = self._conn.execute(
+            "SELECT status, COUNT(*) AS total FROM video_jobs GROUP BY status"
+        ).fetchall()
+        return {str(row["status"]): int(row["total"]) for row in rows}
+
+    # --------------------------- publish jobs ---------------------------
+
+    def create_publish_job(
+        self,
+        *,
+        target: str,
+        video_job_id: str = "",
+        source_path: str = "",
+        title: str = "",
+        description: str = "",
+        privacy: str = "",
+        chat_id: str = "",
+        page_id: str = "",
+        folder_id: str = "",
+        tags: list[str] | None = None,
+        provider: str = "composio",
+    ) -> dict[str, Any]:
+        job_id = new_id("pub_")
+        timestamp = now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO publish_jobs
+                    (id, video_job_id, source_path, target, title, description,
+                     privacy, chat_id, page_id, folder_id, tags_json, status,
+                     provider, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    video_job_id,
+                    source_path,
+                    target,
+                    title.strip(),
+                    description.strip(),
+                    privacy,
+                    chat_id,
+                    page_id,
+                    folder_id,
+                    json.dumps(tags or [], ensure_ascii=False),
+                    provider,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            self._conn.commit()
+        return self.get_publish_job(job_id)
+
+    def get_publish_job(self, job_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM publish_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+        return _publish_row(row) if row else None
+
+    def list_publish_jobs(self, limit: int = 20, status: str = "") -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 100)
+        if status:
+            rows = self._conn.execute(
+                "SELECT * FROM publish_jobs WHERE status = ? "
+                "ORDER BY created_at DESC LIMIT ?",
+                (status, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM publish_jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [_publish_row(row) for row in rows]
+
+    def update_publish_job(self, job_id: str, **fields: Any) -> None:
+        clean = {key: value for key, value in fields.items() if key in PUBLISH_FIELDS}
+        if not clean:
+            return
+        clean.setdefault("updated_at", now_iso())
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE publish_jobs SET {assignments} WHERE id = ?",
+                (*clean.values(), job_id),
+            )
+            self._conn.commit()
+
+    def list_incomplete_publish_jobs(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM publish_jobs WHERE status IN ('queued', 'running') "
+            "ORDER BY created_at ASC"
+        ).fetchall()
+        return [_publish_row(row) for row in rows]
+
+    def next_queued_publish_job(self) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM publish_jobs WHERE status = 'queued' "
+            "ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
+        return _publish_row(row) if row else None
+
+    def count_publish_jobs(self, status: str = "") -> int:
+        if status:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM publish_jobs WHERE status = ?", (status,)
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM publish_jobs"
+            ).fetchone()
+        return int(row["total"]) if row else 0
+
+    def publish_counts(self) -> dict[str, int]:
+        rows = self._conn.execute(
+            "SELECT status, COUNT(*) AS total FROM publish_jobs GROUP BY status"
+        ).fetchall()
+        return {str(row["status"]): int(row["total"]) for row in rows}
+
+    # -------------------------- media worker state --------------------------
+
+    def set_media_worker_state(self, **fields: Any) -> dict[str, Any]:
+        clean = {key: value for key, value in fields.items() if key in WORKER_FIELDS}
+        clean.setdefault("updated_at", now_iso())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM media_worker_state WHERE id = 1"
+            ).fetchone()
+            if row:
+                assignments = ", ".join(f"{key} = ?" for key in clean)
+                self._conn.execute(
+                    f"UPDATE media_worker_state SET {assignments} WHERE id = 1",
+                    (*clean.values(),),
+                )
+            else:
+                columns = ", ".join(clean)
+                placeholders = ", ".join("?" for _ in clean)
+                self._conn.execute(
+                    f"INSERT INTO media_worker_state (id, {columns}) VALUES (1, {placeholders})",
+                    (*clean.values(),),
+                )
+            self._conn.commit()
+        return self.get_media_worker_state()
+
+    def get_media_worker_state(self) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT * FROM media_worker_state WHERE id = 1"
+        ).fetchone()
+        if not row:
+            return {}
+        return {
+            "worker_id": row["worker_id"] or "",
+            "status": row["status"] or "offline",
+            "pid": int(row["pid"] or 0),
+            "version": row["version"] or "",
+            "started_at": row["started_at"] or "",
+            "heartbeat_at": row["heartbeat_at"] or "",
+            "last_recovery": _load_json(row["last_recovery_json"] or "{}", {}),
+            "updated_at": row["updated_at"] or "",
+        }
+
+
+def _video_row(row: sqlite3.Row) -> dict[str, Any]:
+    plan = _load_json(row["plan_json"] or "[]", [])
+    if not isinstance(plan, list):
+        plan = []
+    completed = _load_json(row["completed_json"] or "[]", [])
+    if not isinstance(completed, list):
+        completed = []
+    script = _load_json(row["script_json"] or "[]", [])
+    if not isinstance(script, list):
+        script = []
+    assets = _load_json(row["assets_json"] or "[]", [])
+    if not isinstance(assets, list):
+        assets = []
+    return {
+        "id": row["id"],
+        "task_id": row["task_id"] or "",
+        "prompt": row["prompt"] or "",
+        "title": row["title"] or "",
+        "status": row["status"],
+        "stage": row["stage"] or "",
+        "progress": int(row["progress"] or 0),
+        "scene_count": int(row["scene_count"] or 0),
+        "plan": [str(item) for item in plan],
+        "completed_stages": [int(item) for item in completed if str(item).isdigit()],
+        "next_stage_idx": int(row["next_stage_idx"] or 0),
+        "script": script,
+        "assets": assets,
+        "audio_path": row["audio_path"] or "",
+        "video_path": row["video_path"] or "",
+        "manifest_path": row["manifest_path"] or "",
+        "pipeline": row["pipeline"] or "",
+        "voice_status": row["voice_status"] or "",
+        "worker_id": row["worker_id"] or "",
+        "resumed_count": int(row["resumed_count"] or 0),
+        "heartbeat_at": row["heartbeat_at"] or "",
+        "error": row["error"] or "",
+        "meta": _load_json(row["meta_json"] or "{}", {}),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "started_at": row["started_at"] or "",
+        "finished_at": row["finished_at"] or "",
+        "duration_ms": int(row["duration_ms"] or 0),
+    }
+
+
+def _publish_row(row: sqlite3.Row) -> dict[str, Any]:
+    tags = _load_json(row["tags_json"] or "[]", [])
+    if not isinstance(tags, list):
+        tags = []
+    return {
+        "id": row["id"],
+        "video_job_id": row["video_job_id"] or "",
+        "source_path": row["source_path"] or "",
+        "target": row["target"],
+        "title": row["title"] or "",
+        "description": row["description"] or "",
+        "privacy": row["privacy"] or "",
+        "chat_id": row["chat_id"] or "",
+        "page_id": row["page_id"] or "",
+        "folder_id": row["folder_id"] or "",
+        "tags": [str(item) for item in tags],
+        "status": row["status"],
+        "provider": row["provider"] or "composio",
+        "attempts": int(row["attempts"] or 0),
+        "external_id": row["external_id"] or "",
+        "link": row["link"] or "",
+        "last_error": row["last_error"] or "",
+        "result": _load_json(row["result_json"] or "{}", {}),
+        "worker_id": row["worker_id"] or "",
+        "heartbeat_at": row["heartbeat_at"] or "",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "started_at": row["started_at"] or "",
+        "finished_at": row["finished_at"] or "",
+    }
 
 
 def _checkpoint_row(row: sqlite3.Row) -> dict[str, Any]:
