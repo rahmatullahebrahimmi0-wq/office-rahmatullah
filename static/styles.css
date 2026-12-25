@@ -1312,3 +1312,50 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
   .employee-direct-meta { flex: 1; min-width: 140px; }
   .employee-chat-stream { max-height: 40vh; }
 }
+
+
+/* Mobile-first usability pass: larger readable controls and predictable navigation. */
+@media (max-width: 760px) {
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { font-size: 16px; }
+  .app-shell { width: 100%; max-width: 100%; padding-inline: 12px; }
+  .topbar { position: sticky; top: 0; z-index: 50; flex-wrap: wrap; gap: 10px; padding: 10px 12px; }
+  .brand { min-width: 0; flex: 1 1 100%; }
+  .brand-copy strong { font-size: 16px; }
+  .brand-copy small { font-size: 12px; }
+  .main-nav {
+    order: 3; width: 100%; max-width: 100%; overflow-x: auto; overflow-y: hidden;
+    display: flex; flex-wrap: nowrap; gap: 7px; padding: 5px 0 8px;
+    scrollbar-width: thin; -webkit-overflow-scrolling: touch;
+  }
+  .main-nav .nav-link { flex: 0 0 auto; min-height: 42px; padding: 9px 13px; font-size: 14px; white-space: nowrap; }
+  .topbar-meta { width: 100%; justify-content: space-between; gap: 8px; }
+  .topbar-meta button, .topbar-meta .model-pill, .topbar-meta .office-pill { min-height: 38px; font-size: 12px; }
+  .workspace { min-width: 0; width: 100%; }
+  .view { padding: 14px 0 28px; }
+  .hero { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .hero h1 { font-size: clamp(29px, 8vw, 40px); line-height: 1.45; }
+  .hero-lead { font-size: 15px; line-height: 1.9; }
+  .hero-visual { min-height: 210px; max-height: 260px; }
+  .metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .metric-card { min-width: 0; padding: 13px; }
+  .metric-label, .metric-hint { font-size: 12px; }
+  .metric-card strong { font-size: 25px; }
+  button, input, select, textarea { font: inherit; }
+  button, .btn, .nav-link { min-height: 44px; }
+  input, select, textarea { min-height: 46px; font-size: 16px !important; }
+  textarea { line-height: 1.8; }
+  .card, .panel, .glass-card { max-width: 100%; }
+  .chat-layout, .chat-shell, .chat-panel { min-width: 0; width: 100%; }
+  .chat-messages { min-height: 42vh; max-height: 58vh; overflow-y: auto; }
+  .chat-composer { position: sticky; bottom: 0; z-index: 20; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .employee-grid, .studio-grid, .settings-grid { grid-template-columns: minmax(0, 1fr) !important; }
+  .employee-card, .studio-card, .settings-card { min-width: 0; }
+}
+@media (max-width: 390px) {
+  .app-shell { padding-inline: 9px; }
+  .hero-actions { flex-wrap: wrap; }
+  .hero-actions .btn { flex: 1 1 100%; }
+  .metric-strip { gap: 7px; }
+  .metric-card { padding: 10px; }
+}
