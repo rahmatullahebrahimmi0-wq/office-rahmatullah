@@ -20,6 +20,7 @@ from .composio_client import OFFICE_TOOLKITS, ComposioClient, ComposioError
 from .config import BASE_DIR, Settings
 from .employees import EMPLOYEE_MAP, EMPLOYEES, MANAGER, employees_public, get_employee
 from .healing import HealingError, SelfHealingManager
+from .history import build_chat_messages
 from .images import ImageStudio
 from .llm import LLMClient, LLMError
 from .media_worker import MediaWorker
@@ -610,25 +611,19 @@ def create_app(
                 f"- {str(item.get('content', ''))[:260]}" for item in recent_memory[:4]
             )
 
-        history = store.list_messages(conversation_id, limit=24)
-        messages: list[dict[str, str]] = [
-            {
-                "role": "system",
-                "content": (
-                    f"تو {employee.name} هستی؛ {employee.role} در دپارتمان "
-                    f"«{employee.department}» دفتر کار هوشمند رحمت‌الله.\n"
-                    f"{employee.prompt}\n\n"
-                    "اکنون در گفتگوی مستقیم و خصوصی با رحمت‌الله هستی. "
-                    "فارسی روان، کوتاه و دقیق پاسخ بده. وضعیت واقعی کارت را از اطلاعات زیر بخوان "
-                    "و هیچ گزارش، پیشرفت یا موفقیتی از خودت نساز. اگر از تو دستور جدید می‌خواهد، "
-                    "بگو آن را ثبت می‌کند و تیم اجرا می‌کند. اگر اطلاعات کافی نیست، صادقانه بگو.\n"
-                    f"وضعیت فعلی: {status_fa} · {activity}{task_block}{memory_block}"
-                ),
-            }
-        ]
-        for item in history[-14:]:
-            if item["role"] in {"user", "assistant"} and item["content"]:
-                messages.append({"role": item["role"], "content": item["content"][:4000]})
+        system_prompt = employee.system_prompt(
+            "اکنون در گفتگوی مستقیم و خصوصی با رحمت‌الله هستی. "
+            "پاسخ را کوتاه و دقیق بده. وضعیت واقعی کارت را از اطلاعات زیر بخوان "
+            "و هیچ گزارش، پیشرفت یا موفقیتی از خودت نساز. اگر از تو دستور جدید می‌خواهد، "
+            "بگو آن را ثبت می‌کنی و تیم اجرا می‌کند. اگر اطلاعات کافی نیست، صادقانه بگو.\n"
+            f"وضعیت فعلی: {status_fa} · {activity}{task_block}{memory_block}"
+        )
+        messages = await build_chat_messages(
+            request.app.state.llm,
+            store,
+            conversation_id,
+            system_prompt,
+        )
 
         started = time.perf_counter()
         try:
@@ -871,25 +866,21 @@ def create_app(
             payload.content,
             meta={"attachments": attachments, "mode": "instant"},
         )
-        history = store.list_messages(conversation_id, limit=24)
-        messages: list[dict[str, str]] = [
-            {
-                "role": "system",
-                "content": (
-                    f"{MANAGER.prompt}\n\n"
-                    "تو مدیر دفتر در یک اپلیکیشن موبایل هستی. فارسی روان و دقیق پاسخ بده. "
-                    "اگر کاربر کار بزرگ خواست، بگو آن را به کارمندان می‌سپاری و از ساختن موفقیت جعلی خودداری کن."
-                ),
-            }
-        ]
-        for item in history[-14:]:
-            if item["role"] in {"user", "assistant"} and item["content"]:
-                messages.append({"role": item["role"], "content": item["content"][:4000]})
-        if attachments:
-            names = "، ".join(item["name"] for item in attachments)
-            messages.append(
-                {"role": "system", "content": f"پیوست‌های این پیام: {names}. به آن‌ها اشاره کن."}
-            )
+        messages = await build_chat_messages(
+            request.app.state.llm,
+            store,
+            conversation_id,
+            MANAGER.system_prompt(
+                "اکنون در یک اپلیکیشن موبایل با رحمت‌الله گفتگو می‌کنی. "
+                "اگر کاربر کار بزرگ یا چندمرحله‌ای خواست، در یک جمله بگو آن را به کارمندان می‌سپاری "
+                "و از ساختن موفقیت جعلی خودداری کن."
+            ),
+            extra_system=(
+                [f"پیوست‌های این پیام: {'، '.join(item['name'] for item in attachments)}. به آن‌ها اشاره کن."]
+                if attachments
+                else None
+            ),
+        )
 
         started = time.perf_counter()
         try:
@@ -940,23 +931,21 @@ def create_app(
             payload.content,
             meta={"attachments": attachments, "mode": "stream"},
         )
-        history = store.list_messages(conversation_id, limit=24)
-        messages: list[dict[str, str]] = [
-            {
-                "role": "system",
-                "content": (
-                    f"{MANAGER.prompt}\n\n"
-                    "تو مدیر دفتر در یک اپلیکیشن موبایل هستی. فارسی روان و دقیق پاسخ بده. "
-                    "اگر کاربر کار بزرگ خواست، بگو آن را به کارمندان می‌سپاری و از ساختن موفقیت جعلی خودداری کن."
-                ),
-            }
-        ]
-        for item in history[-14:]:
-            if item["role"] in {"user", "assistant"} and item["content"]:
-                messages.append({"role": item["role"], "content": item["content"][:4000]})
-        if attachments:
-            names = "، ".join(item["name"] for item in attachments)
-            messages.append({"role": "system", "content": f"پیوست‌های این پیام: {names}."})
+        messages = await build_chat_messages(
+            request.app.state.llm,
+            store,
+            conversation_id,
+            MANAGER.system_prompt(
+                "اکنون در یک اپلیکیشن موبایل با رحمت‌الله گفتگو می‌کنی. "
+                "اگر کاربر کار بزرگ یا چندمرحله‌ای خواست، در یک جمله بگو آن را به کارمندان می‌سپاری "
+                "و از ساختن موفقیت جعلی خودداری کن."
+            ),
+            extra_system=(
+                [f"پیوست‌های این پیام: {'، '.join(item['name'] for item in attachments)}."]
+                if attachments
+                else None
+            ),
+        )
 
         async def event_stream() -> AsyncIterator[str]:
             def frame(data: dict[str, Any]) -> str:
@@ -1028,8 +1017,7 @@ def create_app(
     async def instant_chat(payload: InstantChat, request: Request) -> dict[str, Any]:
         settings = request.app.state.settings
         llm = request.app.state.llm
-        system_prompt = (
-            f"{MANAGER.prompt}\n\n"
+        system_prompt = MANAGER.system_prompt(
             "این یک گفت‌وگوی صوتی زنده است. پاسخ کوتاه، شفاهی و حداکثر سه جمله بده؛ "
             "اگر کاربر کار بزرگ یا چندمرحله‌ای خواست، در یک جمله بگو که آن را به کارمندان می‌سپاری."
         )

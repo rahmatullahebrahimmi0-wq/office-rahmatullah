@@ -1377,7 +1377,7 @@
 
   // ------------------------------ status ------------------------------
 
-  const PROVIDER_LABELS = { groq: "Groq", openrouter: "OpenRouter", pollinations: "Pollinations" };
+  const PROVIDER_LABELS = { groq: "Groq", venice: "Venice AI", gemini: "Gemini", openrouter: "OpenRouter", pollinations: "Pollinations" };
 
   function providerLabel(provider) {
     return PROVIDER_LABELS[provider] || provider || "—";

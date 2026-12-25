@@ -52,8 +52,16 @@ class Settings:
     )
     groq_stt_model: str = "whisper-large-v3"
     groq_voice_max_tokens: int = 700
+    venice_api_key: str = ""
+    venice_base_url: str = "https://api.venice.ai/api/v1"
+    venice_model: str = "venice-uncensored"
+    gemini_api_key: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    gemini_model: str = "gemini-2.5-flash"
     openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model: str = "z-ai/glm-5.3:free"
+    llm_key_cooldown_seconds: float = 30.0
     pollinations_model: str = "openai-fast"
     pollinations_min_interval: float = 46.0
     pollinations_endpoint: str = "https://text.pollinations.ai/openai"
@@ -135,8 +143,23 @@ class Settings:
             ),
             groq_stt_model=_env("GROQ_STT_MODEL", "whisper-large-v3"),
             groq_voice_max_tokens=_env_int("GROQ_VOICE_MAX_TOKENS", 700),
+            venice_api_key=_env("VENICE_API_KEY"),
+            venice_base_url=_env(
+                "VENICE_BASE_URL", "https://api.venice.ai/api/v1"
+            ).rstrip("/"),
+            venice_model=_env("VENICE_MODEL", "venice-uncensored"),
+            gemini_api_key=_env("GEMINI_API_KEY"),
+            gemini_base_url=_env(
+                "GEMINI_BASE_URL",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            ).rstrip("/"),
+            gemini_model=_env("GEMINI_MODEL", "gemini-2.5-flash"),
             openrouter_api_key=_env("OPENROUTER_API_KEY"),
+            openrouter_base_url=_env(
+                "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
+            ).rstrip("/"),
             openrouter_model=_env("OPENROUTER_MODEL", "z-ai/glm-5.3:free"),
+            llm_key_cooldown_seconds=_env_float("LLM_KEY_COOLDOWN_SECONDS", 30.0),
             pollinations_model=_env("POLLINATIONS_MODEL", "openai-fast"),
             pollinations_min_interval=_env_float("POLLINATIONS_MIN_INTERVAL", 46.0),
             pollinations_endpoint=_env(

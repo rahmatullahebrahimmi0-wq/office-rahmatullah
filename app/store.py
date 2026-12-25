@@ -153,11 +153,83 @@ PUBLISH_FIELDS = {
 }
 
 
+class _LockedCursor:
+    """Cursor proxy that keeps SQLite stepping under the shared connection lock."""
+
+    def __init__(self, cursor: sqlite3.Cursor, lock: threading.RLock):
+        self._cursor = cursor
+        self._lock = lock
+
+    def fetchone(self):
+        with self._lock:
+            return self._cursor.fetchone()
+
+    def fetchall(self):
+        with self._lock:
+            return self._cursor.fetchall()
+
+    def fetchmany(self, size: int = 1):
+        with self._lock:
+            return self._cursor.fetchmany(size)
+
+    def __iter__(self):
+        with self._lock:
+            rows = self._cursor.fetchall()
+        return iter(rows)
+
+    @property
+    def rowcount(self) -> int:
+        return self._cursor.rowcount
+
+    @property
+    def lastrowid(self):
+        return self._cursor.lastrowid
+
+    def close(self) -> None:
+        with self._lock:
+            self._cursor.close()
+
+
+class _LockedConnection:
+    """Serialize every call on the single connection shared by API and worker threads.
+
+    SQLite tolerates one connection used from several threads only when the calls are
+    serialized; otherwise a request-thread read can collide with a worker write and
+    raise ``sqlite3.InterfaceError``.
+    """
+
+    def __init__(self, connection: sqlite3.Connection, lock: threading.RLock):
+        self._connection = connection
+        self._lock = lock
+
+    def execute(self, sql: str, parameters: Any = ()) -> _LockedCursor:
+        with self._lock:
+            return _LockedCursor(self._connection.execute(sql, parameters), self._lock)
+
+    def executescript(self, script: str) -> None:
+        with self._lock:
+            self._connection.executescript(script)
+
+    def commit(self) -> None:
+        with self._lock:
+            self._connection.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
+
+    @property
+    def row_factory(self):
+        return self._connection.row_factory
+
+
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
+        connection = sqlite3.connect(path, check_same_thread=False, timeout=30.0)
+        connection.row_factory = sqlite3.Row
+        self._db_lock = threading.RLock()
+        self._conn = _LockedConnection(connection, self._db_lock)
         self._lock = threading.Lock()
         self._init_schema()
 
@@ -284,6 +356,13 @@ class Store:
                     ON messages (conversation_id, created_at ASC);
                 CREATE INDEX IF NOT EXISTS idx_messages_task
                     ON messages (task_id);
+                CREATE TABLE IF NOT EXISTS conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    summary TEXT NOT NULL DEFAULT '',
+                    covered_message_id TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (conversation_id) REFERENCES conversations (id) ON DELETE CASCADE
+                );
                 CREATE TABLE IF NOT EXISTS task_checkpoints (
                     task_id TEXT PRIMARY KEY,
                     worker_id TEXT NOT NULL DEFAULT '',
@@ -962,6 +1041,10 @@ class Store:
             self._conn.execute(
                 "DELETE FROM messages WHERE conversation_id = ?", (conversation_id,)
             )
+            self._conn.execute(
+                "DELETE FROM conversation_summaries WHERE conversation_id = ?",
+                (conversation_id,),
+            )
             self._conn.commit()
         return cursor.rowcount > 0
 
@@ -1032,6 +1115,49 @@ class Store:
             (conversation_id, limit),
         ).fetchall()
         return [_message_row(row) for row in rows]
+
+    def list_recent_messages(
+        self, conversation_id: str, limit: int = 60
+    ) -> list[dict[str, Any]]:
+        """Newest messages first from SQLite, returned in chronological order."""
+        limit = min(max(int(limit), 1), 500)
+        rows = self._conn.execute(
+            "SELECT * FROM messages WHERE conversation_id = ? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (conversation_id, limit),
+        ).fetchall()
+        return [_message_row(row) for row in reversed(rows)]
+
+    def get_conversation_summary(self, conversation_id: str) -> dict[str, str]:
+        row = self._conn.execute(
+            "SELECT summary, covered_message_id FROM conversation_summaries "
+            "WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+        if not row:
+            return {"summary": "", "covered_message_id": ""}
+        return {
+            "summary": row["summary"] or "",
+            "covered_message_id": row["covered_message_id"] or "",
+        }
+
+    def save_conversation_summary(
+        self, conversation_id: str, summary: str, covered_message_id: str = ""
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO conversation_summaries
+                    (conversation_id, summary, covered_message_id, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(conversation_id) DO UPDATE SET
+                    summary = excluded.summary,
+                    covered_message_id = excluded.covered_message_id,
+                    updated_at = excluded.updated_at
+                """,
+                (conversation_id, summary.strip(), covered_message_id, now_iso()),
+            )
+            self._conn.commit()
 
     def delete_message(self, message_id: str) -> bool:
         with self._lock:

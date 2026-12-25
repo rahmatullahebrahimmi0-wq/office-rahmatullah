@@ -360,9 +360,7 @@ class SelfHealingManager:
             return None
         context = self._collect_context(issue, worktree)
         engineer = get_employee("engineer")
-        system = (
-            f"تو {engineer.name} هستی؛ {engineer.role} در «دفتر کار هوشمند رحمت‌الله».\n"
-            f"{engineer.prompt}\n\n"
+        system = engineer.system_prompt(
             "الان نقش «نگهبان و توسعه‌دهندهٔ خودکار» را داری. یک خطا یا گزارش سلامت را "
             "بررسی می‌کنی و در صورت نیاز یک پچ حداقلی و امن پیشنهاد می‌دهی. "
             "قواعد سخت: فقط فایل‌های زیر app/ و static/ را تغییر بده؛ هرگز tests، .env، "
@@ -389,7 +387,7 @@ class SelfHealingManager:
                 ],
                 temperature=0.1,
                 max_tokens=8000,
-                providers=["groq", "openrouter", "pollinations"],
+                providers=["groq", "venice", "gemini", "openrouter", "pollinations"],
             )
         except Exception as exc:  # noqa: BLE001 - report external LLM failure
             raise HealingError(f"مدل مهندس پاسخ نداد: {str(exc)[:400]}") from exc

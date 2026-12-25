@@ -4,7 +4,7 @@
 
 یک اپلیکیشن وب فارسی و راست‌به‌چپ با **FastAPI** که یک دفتر چندعاملی (Multi-Agent) کامل را شبیه‌سازی می‌کند: مدیر دفتر دستور شما را به مراحل کوچک می‌شکند، هفت کارمند تخصصی هر مرحله را اجرا می‌کنند و گزارش کار هر کارمند به‌صورت زنده در صفحه نمایش داده می‌شود.
 
-مغز مدل به‌صورت پیش‌فرض **Pollinations رایگان** است و در صورت وجود کلید **OPENROUTER_API_KEY**، OpenRouter اولویت می‌گیرد. ابزارهای ابری از طریق **Composio** و در صورت نبود اتصال، از مسیر جایگزین GitHub API استفاده می‌کنند. استودیوی ویدیوی **بامیان سینما** و **زمان‌بند داخلی** هم به‌صورت کامل به دفتر وصل شده‌اند.
+مغز مدل یک زنجیرهٔ خودکار دارد: **Groq → Venice → Gemini → OpenRouter → Pollinations رایگان**. اگر کلیدی خطای ۴۲۹ یا محدودیت بدهد، همان لحظه کلید بعدی اجرا می‌شود و کلید محدودشده چند ثانیه نادیده گرفته می‌شود. هر کلید می‌تواند چند مقدار جداشده با ویرگول داشته باشد. پاسخ‌ها با راهنمای سبک یکسان (فارسی روان، ساختارمند و دقیق) و خلاصهٔ ماندگار گفتگوهای طولانی تولید می‌شوند. ابزارهای ابری از طریق **Composio** و در صورت نبود اتصال، از مسیر جایگزین GitHub API استفاده می‌کنند. استودیوی ویدیوی **بامیان سینما** و **زمان‌بند داخلی** هم به‌صورت کامل به دفتر وصل شده‌اند.
 
 ---
 
@@ -145,6 +145,13 @@ uvicorn app.main:app --host 0.0.0.0 --port 12000
 | `GROQ_FALLBACK_MODELS` | `openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b` | مدل‌های جانشین Groq. |
 | `GROQ_STT_MODEL` | `whisper-large-v3` | مدل تبدیل گفتار به متن. |
 | `GROQ_VOICE_MAX_TOKENS` | `700` | سقف توکن پاسخ فوری صوتی (برای سرعت). |
+| `VENICE_API_KEY` | خالی | کلید Venice AI (پشتیبان دوم). با خطای ۴۲۹ روی کلید بعدی می‌رود. |
+| `VENICE_BASE_URL` | `https://api.venice.ai/api/v1` | آدرس سازگار با OpenAI در Venice. |
+| `VENICE_MODEL` | `venice-uncensored` | مدل گفتگو در Venice. |
+| `GEMINI_API_KEY` | خالی | کلید Google Gemini (پشتیبان سوم) از مسیر سازگار با OpenAI. |
+| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | آدرس OpenAI-compatible گوگل. |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | مدل گفتگو در Gemini. |
+| `LLM_KEY_COOLDOWN_SECONDS` | `30` | مدت نادیده گرفتن کلیدی که خطای ۴۲۹/محدودیت داده است. |
 | `CLOUDFLARE_API_TOKEN` | خالی | توکن Cloudflare با مجوز **Workers AI**. |
 | `CLOUDFLARE_ACCOUNT_ID` | خالی | شناسهٔ حساب Cloudflare. |
 | `CLOUDFLARE_IMAGE_MODEL` | `@cf/black-forest-labs/flux-1-schnell` | مدل تصویر Workers AI. |
@@ -157,7 +164,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 12000
 | `MOBILERUN_AUTO_POWER` | `1` | روشن کردن خودکار گوشی پیش از کار موبایلی و خاموش کردن آن در پایان کار. |
 | `MOBILERUN_POWER_TIMEOUT` | `180` | مهلت آماده شدن یا خاموش شدن گوشی (ثانیه). |
 | `MOBILERUN_POWER_POLL` | `3` | فاصلهٔ بررسی وضعیت گوشی هنگام روشن/خاموش شدن (ثانیه). |
-| `OPENROUTER_API_KEY` | خالی | پشتیبان اول اگر Groq نبود. |
+| `OPENROUTER_API_KEY` | خالی | پشتیبان چهارم اگر Groq، Venice و Gemini نبودند. |
 | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` | مدل رایگان OpenRouter. |
 | `POLLINATIONS_MODEL` | `openai-fast` | مدل رایگان Pollinations. |
 | `POLLINATIONS_MIN_INTERVAL` | `46` | فاصلهٔ ایمن بین درخواست‌های رایگان Pollinations (ثانیه). |

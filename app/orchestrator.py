@@ -792,9 +792,7 @@ class Orchestrator:
         tool_outcome: Any,
         reports: list[dict[str, str]],
     ) -> str:
-        system = (
-            f"تو {employee.name} هستی؛ {employee.role} در «دفتر کار هوشمند رحمت‌الله».\n"
-            f"{employee.prompt}\n\n"
+        system = employee.system_prompt(
             f"تاریخ امروز: {_today()}\n"
             "قواعد: فارسی روان و دقیق بنویس؛ از خودت منبع یا واقعیت نساز؛ "
             "اگر ابزار خطا داد، صادقانه بگو و جایگزین قابل اجرا پیشنهاد بده؛ "
@@ -847,8 +845,7 @@ class Orchestrator:
         failed_tools = [
             step for step in steps if step["tool"] and step["tool_ok"] is False
         ]
-        system = (
-            f"{MANAGER.prompt}\n\n"
+        system = MANAGER.system_prompt(
             "تو الان در حال تحویل پاسخ نهایی به کاربر هستی. "
             "خروجی باید یک پاسخ کامل، ساختارمند و آمادهٔ استفاده باشد؛ نه فهرست گزارش‌ها. "
             "اگر ابزاری خطا داده، در بخش کوتاه «محدودیت‌ها» صادقانه بنویس. "
