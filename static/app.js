@@ -1395,11 +1395,15 @@
     const model = llm.model || "—";
     els.modelText.textContent = `${provider} · ${model}`;
     const latency = llm.last_latency_ms ? ` · آخرین پاسخ ${toFa(llm.last_latency_ms)} میلی‌ثانیه` : "";
-    els.modelPill.title = llm.groq_configured
-      ? `Groq فعال است (${llm.groq_active_model || llm.groq_model})${latency}`
-      : llm.openrouter_configured
-        ? `OpenRouter فعال است (${llm.openrouter_model})${latency}`
-        : `مدل رایگان Pollinations (${llm.pollinations_model})؛ کلید Groq یا OpenRouter تنظیم نشده است.`;
+    const chain = (llm.failover_chain || [])
+      .map((name) => `${providerLabel(name)}${llm.key_counts && llm.key_counts[name] > 1 ? ` ×${toFa(llm.key_counts[name])}` : ""}`)
+      .join(" ← ");
+    const cooling = (llm.cooling_down || []).length
+      ? ` · ${toFa((llm.cooling_down || []).length)} کلید در استراحت`
+      : "";
+    els.modelPill.title = llm.failover_configured
+      ? `زنجیرهٔ خودکار: ${chain}${latency}${cooling}`
+      : `مدل رایگان Pollinations (${llm.pollinations_model})؛ هیچ کلیدی تنظیم نشده است.`;
     if (!state.busy) setOffice("idle");
 
     els.llmSummary.textContent = provider;
