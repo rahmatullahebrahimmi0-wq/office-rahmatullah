@@ -77,16 +77,22 @@ class ImageStudio:
 
     def status(self) -> dict[str, Any]:
         configured = self.cloudflare_configured
+        blocked = time.monotonic() < self._cloudflare_blocked_until
         venice_ready = self.venice_configured and not self._venice_blocked()
-        preferred = "pollinations"
+        cloudflare_ready = configured and not blocked
         if venice_ready:
             preferred = "venice"
-        elif configured:
+        elif cloudflare_ready:
             preferred = "cloudflare"
+        else:
+            preferred = "pollinations"
         if self.settings.image_provider in {"venice", "cloudflare", "pollinations"}:
             preferred = self.settings.image_provider
-        blocked = time.monotonic() < self._cloudflare_blocked_until
-        active = preferred if preferred != "cloudflare" or not blocked else "pollinations"
+        active = preferred
+        if preferred == "venice" and not venice_ready:
+            active = "cloudflare" if cloudflare_ready else "pollinations"
+        elif preferred == "cloudflare" and not cloudflare_ready:
+            active = "pollinations"
         return {
             "configured": configured or self.venice_configured,
             "provider": self.last_provider or active,
@@ -97,7 +103,7 @@ class ImageStudio:
             "venice_hint": self.venice_hint,
             "venice_balance": self.venice_balance,
             "cloudflare_model": self.settings.cloudflare_image_model,
-            "cloudflare_available": configured and not blocked,
+            "cloudflare_available": cloudflare_ready,
             "cloudflare_error": self.cloudflare_error,
             "fallback": "pollinations",
             "last_error": self.last_error,
