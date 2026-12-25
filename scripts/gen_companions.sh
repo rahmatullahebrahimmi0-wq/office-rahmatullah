@@ -107,12 +107,14 @@ prompt_for() {
 }
 
 LOOKS=(
-  "with warm brown eyes and dark hair tied back"
-  "with green eyes and shoulder-length auburn hair"
-  "with hazel eyes and short black hair"
-  "with brown eyes and long braided dark hair"
-  "with grey eyes and wavy chestnut hair"
-  "with dark eyes and straight black hair parted to the side"
+  "in her early thirties with warm brown eyes and dark hair tied back"
+  "in her late twenties with green eyes and shoulder-length auburn hair"
+  "in her forties with hazel eyes, thin-framed glasses and short black hair"
+  "in her mid thirties with brown eyes, long braided dark hair and a navy blazer"
+  "in her early forties with a modest dark headscarf and calm expression"
+  "in her thirties with a modest charcoal headscarf, dark eyes and a grey suit jacket"
+  "in her late thirties with grey eyes, wavy chestnut hair and a light blue blouse"
+  "in her twenties with dark eyes and straight black hair parted to the side"
 )
 
 slugify() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//'; }
@@ -209,10 +211,14 @@ fetch_venice() {
 fetch_pollinations() {
   local prompt="$1" target="$2" body produced code attempt=0
   local url
-  url="$(python3 - "$POLLINATIONS" "$prompt" "$WIDTH" "$HEIGHT" <<'PYCODE'
-import sys, urllib.parse
-endpoint, prompt, width, height = sys.argv[1:5]
-print(f"{endpoint.rstrip('/')}/{urllib.parse.quote(prompt)}?width={width}&height={height}&nologo=true&model=flux&safe=true")
+  url="$(python3 - "$POLLINATIONS" "$prompt" "$WIDTH" "$HEIGHT" "$target" <<'PYCODE'
+import sys, urllib.parse, zlib
+endpoint, prompt, width, height, target = sys.argv[1:6]
+seed = zlib.crc32(target.encode()) % 1_000_000
+print(
+    f"{endpoint.rstrip('/')}/{urllib.parse.quote(prompt)}"
+    f"?width={width}&height={height}&nologo=true&model=flux&safe=true&seed={seed}"
+)
 PYCODE
 )"
   while (( attempt <= RETRIES )); do
