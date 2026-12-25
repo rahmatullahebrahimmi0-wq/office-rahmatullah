@@ -1,0 +1,68 @@
+name: assets
+
+# §22.2: بهینه‌سازی دارایی‌ها در GitHub Actions انجام می‌شود، نه روی گوشی.
+on:
+  workflow_dispatch:
+    inputs:
+      file:
+        description: "مسیر فایل glb/gltf داخل مخزن"
+        required: true
+      size:
+        description: "اندازهٔ بافت (512 | 1024 | 2048)"
+        required: false
+        default: "1024"
+      simplify:
+        description: "ساده‌سازی مش (true/false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+jobs:
+  optimize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install gltf-transform
+        run: npm install -g @gltf-transform/cli
+
+      - name: Verify input exists
+        env:
+          FILE: ${{ inputs.file }}
+        run: |
+          set -euo pipefail
+          test -f "$FILE" || { echo "::error::file not found: $FILE"; exit 1; }
+          ls -la "$FILE"
+
+      - name: Optimize
+        env:
+          FILE: ${{ inputs.file }}
+          SIZE: ${{ inputs.size }}
+          SIMPLIFY: ${{ inputs.simplify }}
+        run: |
+          set -euo pipefail
+          case "$SIZE" in 512|1024|2048) ;; *) echo "::error::bad size $SIZE"; exit 1 ;; esac
+          mkdir -p assets/opt
+          name="$(basename "${FILE%.*}")"
+          extra=()
+          if [ "$SIMPLIFY" = "true" ]; then
+            extra=(--simplify-ratio 0.6 --simplify-error 0.01)
+          else
+            extra=(--simplify false)
+          fi
+          gltf-transform optimize "$FILE" "assets/opt/${name}-${SIZE}.glb" \
+            --texture-compress webp --texture-size "$SIZE" "${extra[@]}"
+          du -h assets/opt/*.glb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glb
+          path: assets/opt
+          if-no-files-found: error
+          retention-days: 14

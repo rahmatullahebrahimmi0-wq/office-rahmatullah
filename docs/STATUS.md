@@ -1,0 +1,66 @@
+# وضعیت قابلیت‌ها — گزارش صادقانه
+
+قاعدهٔ §22.6 و §22.7: هر قابلیت یکی از چهار برچسب را می‌گیرد و تا وقتی
+شواهد کافی نیست، برچسب خوش‌بینانه نمی‌دهیم.
+
+- **REAL** — کد در مخزن هست، تست یا اجرای واقعی دارد.
+- **PARTIAL** — کد هست ولی همهٔ مسیرها در این محیط آزمایش نشده‌اند.
+- **DISABLED** — عمداً خاموش است یا تولید نمی‌شود.
+- **WAITING** — نیازمند منبع بیرونی (سخت‌افزار، کلید، سرویس) است.
+
+آخرین به‌روزرسانی: کامیت جاری روی `main`.
+
+## هستهٔ اپ
+
+| قابلیت | وضعیت | شاهد |
+| --- | --- | --- |
+| چت مدیر و کارمندان | REAL | `tests/test_api.py`، اجرای زنده روی Groq |
+| زنجیرهٔ Failover چهار کلید | REAL | `tests/test_llm_failover.py`، تست زنده: کلید خراب → کلید سالم |
+| Fallback مدل‌ها داخل Groq | REAL | اجرای زنده: پاسخ خالی `llama-3.3-70b` → `gpt-oss-120b` |
+| Venice/Gemini/OpenRouter | PARTIAL | کد و تست mock هست؛ کلید واقعی در این محیط نبود |
+| خلاصهٔ گفتگوی طولانی | REAL | `tests/test_history.py`، تست زنده: یادآوری `PRJ-4471` بعد از حذف پنجرهٔ خام |
+| Stream و صدای زنده | REAL | `tests/test_api.py`، `stream()` زنده |
+| تصاویر (Cloudflare/Pollinations) | REAL | `tests/test_images.py` |
+| ویدیو و صف worker | REAL | `tests/test_api.py::test_background_task_and_video_survive_phone_disconnection` |
+
+## زنجیرهٔ Termux
+
+| قابلیت | وضعیت | شاهد |
+| --- | --- | --- |
+| اسکریپت‌های مرحله‌ای ۰۰–۰۹ | REAL | `bash -n` روی همه، اجرا در لینوکس برای مراحل ۰۲/۰۷/۰۹ |
+| اجرای واقعی روی Termux | PARTIAL | این محیط اندروید نیست؛ منطق تست شده، دستگاه تست نشده |
+| `05-android-tweaks` (ADB) | PARTIAL | بدون گوشی مجاز ADB فقط راهنما چاپ می‌کند |
+| `06-blender-mpfb` | PARTIAL | نصب Blender/افزونه منطق دارد؛ در این محیط Blender اجرا نشد |
+| `07-gltf` optimize | REAL | نصب و اجرای `gltf-transform` روی فایل نمونه در همین محیط |
+| KTX2 (`etc1s`) | WAITING | نیازمند `toktx` از KTX-Software |
+| `08-assets-venice` تصویر | WAITING | نیازمند `VENICE_API_KEY` واقعی |
+| تصویر برهنه/جنسی | DISABLED | تولید نمی‌شود؛ اسکریپت صریحاً رد می‌کند |
+| پوش خودکار شاخه | REAL | `09-push.sh` + CI سبز |
+
+## §22 Cloud-first
+
+| بند | وضعیت | توضیح |
+| --- | --- | --- |
+| 22.1 کلید فقط سمت سرور | REAL | `~/.office_env` با `chmod 600`؛ هیچ کلیدی در `static/` نیست |
+| 22.2 بهینه‌سازی در Actions | REAL | `.github/workflows/assets.yml` |
+| 22.3 رده‌های رندر | PARTIAL | realtime سمت کلاینت موجود است؛ رندر 4K سمت سرور وجود ندارد |
+| 22.3 pixel-stream 4K | WAITING | نیازمند میزبان GPU |
+| 22.4 سیاست بافت | REAL | `07-gltf.sh` فقط 512/1024/2048 را می‌پذیرد |
+| 22.5 کارهای طولانی در صف | REAL | `app/worker.py`، `app/media_worker.py` |
+| 22.6 heartbeat هر ۱۰ دقیقه | WAITING | workflow هست، `OFFICE_URL` تنظیم نشده |
+| 22.6 برچسب uptime | PARTIAL | تا ۷ روز شاهد heartbeat، وضعیت PARTIAL می‌ماند |
+| 22.7 گزارش per-feature | REAL | همین فایل |
+
+## رده‌های رندر که واقعاً استفاده می‌شود
+
+- WebGL سمت کلاینت با سقف framebuffer `min(dpr, 2)` و هدف ۳۰ فریم روی موبایل.
+- تصاویر ثابت: فعلاً همان تصاویر تولیدشده (۷۶۸×۱۰۲۴)؛ رندر ۴K سمت سرور
+  پیاده‌سازی نشده و ادعا نمی‌شود.
+- Pixel-stream 4K: وجود ندارد.
+
+## چه چیزی برای REAL شدن لازم است
+
+1. کلید Venice/Gemini/OpenRouter در `~/.office_env` → سه ردیف PARTIAL به REAL می‌رسند.
+2. اجرای مراحل ۰۰–۰۶ روی گوشی واقعی + یک خط در `data/logs/stages.log` برای هر مرحله.
+3. `OFFICE_URL` در Settings → Variables → Actions برای heartbeat.
+4. ۷ روز اجرای پیوسته و بدون قطع heartbeat برای تغییر برچسب uptime.

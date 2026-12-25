@@ -12,3 +12,6 @@ venv/
 .DS_Store
 coverage.xml
 htmlcov/
+.office_env
+static/lounge/raw/
+assets/opt/

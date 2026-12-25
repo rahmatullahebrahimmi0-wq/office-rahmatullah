@@ -1,0 +1,32 @@
+name: heartbeat
+
+# §22.6: نگه‌داشتن سرویس بیدار با یک درخواست هر ۱۰ دقیقه از بیرون.
+# آدرس را در Settings → Variables → Actions با نام OFFICE_URL بگذار؛
+# اگر تنظیم نشده باشد، این workflow فقط خارج می‌شود و خطا نمی‌دهد.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping
+        env:
+          URL: ${{ vars.OFFICE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${URL:-}" ]; then
+            echo "OFFICE_URL تعریف نشده؛ heartbeat غیرفعال است."
+            exit 0
+          fi
+          code="$(curl -s -o /dev/null -m 30 -w '%{http_code}' "${URL%/}/api/status")"
+          echo "GET ${URL%/}/api/status -> $code"
+          case "$code" in
+            200) ;;
+            *) echo "::warning::heartbeat returned $code" ;;
+          esac

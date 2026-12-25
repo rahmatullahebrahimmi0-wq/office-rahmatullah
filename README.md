@@ -458,6 +458,25 @@ docker run --rm -p 12000:12000 --env-file .env -v "$PWD/data:/app/data" office-r
 
 ---
 
+## اجرا روی گوشی با Termux
+
+همهٔ مرحله‌ها به‌صورت اسکریپت آماده‌اند (`scripts/termux/`):
+
+```bash
+bash scripts/termux/setup.sh            # فهرست مراحل و وضعیت هر کدام
+bash scripts/termux/00-bootstrap.sh     # بسته‌های Termux، حافظه، wake-lock
+bash scripts/termux/02-app-setup.sh     # venv + وابستگی‌ها
+bash scripts/termux/04-secrets.sh       # کلیدها در ~/.office_env با chmod 600
+bash scripts/termux/03-run-dev.sh       # سرور روی 127.0.0.1:8000
+```
+
+راهنمای کامل و مرحله‌به‌مرحله (شامل proot/Ubuntu، Blender + MPFB2،
+gltf-transform، تصویرسازی، و پوش با `gh`): [docs/TERMUX.md](docs/TERMUX.md).
+گزارش وضعیت واقعی هر قابلیت (REAL / PARTIAL / DISABLED / WAITING):
+[docs/STATUS.md](docs/STATUS.md).
+
+---
+
 ## محدودیت‌ها و نکات امنیتی
 
 - خودترمیمی یک قابلیت پرریسک است. پیش از فعال‌سازی `OFFICE_SELF_HEAL_AUTO_PUSH` مطمئن شوید مخزن و شاخهٔ هدف درست است. تغییر تست‌ها و فایل‌های حساس مسدود شده است، اما بررسی diff کامیت‌های خودکار همچنان توصیه می‌شود.
