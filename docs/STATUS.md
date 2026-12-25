@@ -35,7 +35,9 @@
 | KTX2 (`etc1s`) | WAITING | نیازمند `toktx` از KTX-Software |
 | `08-assets-venice` تصویر | WAITING | نیازمند `VENICE_API_KEY` واقعی |
 | اجرای تصویر دسته‌ای بدون گوشی | REAL | صف سمت سرور؛ فایل‌ها در `data/workspace/images/<job>/` |
-| `scripts/gen_companions.sh` (SFW) | REAL | dry-run و رد پرامپت غیرمجاز تست شده؛ ساخت واقعی نیازمند کلید Venice |
+| `scripts/gen_companions.sh` (SFW) | REAL | با `--provider pollinations` تصویر واقعی ساخته شد؛ `--provider venice` نیازمند اعتبار |
+| ارائه‌دهندهٔ تصویر Venice در برنامه | REAL | `app/images.py`: venice → cloudflare → pollinations؛ تست `tests/test_images_venice.py` |
+| اعتبار کیف پول Venice | WAITING | کلید معتبر است ولی `accessPermitted=false` و `balances=0`؛ هر تولید ۴۰۲ می‌شود |
 | تصویر برهنه/جنسی | DISABLED | تولید نمی‌شود؛ `gen_companions.sh` صریحاً رد می‌کند |
 | پوش خودکار شاخه | REAL | `09-push.sh` + CI سبز |
 

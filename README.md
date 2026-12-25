@@ -486,7 +486,11 @@ gltf-transform، تصویرسازی، و پوش با `gh`): [docs/TERMUX.md](doc
 - **کلیدها:** هیچ کلیدی در مرورگر نیست؛ تست `tests/test_cloud_first.py` این را
   در CI بررسی می‌کند.
 - **تصاویر رسمی:** `bash scripts/gen_companions.sh portrait lina` (فقط
-  پرتره/تمام‌قد اداری و پوشیده؛ درخواست غیراخلاقی رد می‌شود).
+  پرتره/تمام‌قد اداری و پوشیده؛ درخواست غیراخلاقی رد می‌شود). بدون اعتبار
+  Venice هم کار می‌کند: `--provider pollinations` تصویر رایگان می‌سازد.
+- **ترتیب ارائه‌دهنده تصویر:** Venice → Cloudflare Workers AI → Pollinations.
+  کد `402` (کیف پول خالی) باعث توقف نمی‌شود؛ همان لحظه به گزینهٔ بعدی می‌رود و
+  علتش در `images.venice_hint` دیده می‌شود.
 گزارش وضعیت واقعی هر قابلیت (REAL / PARTIAL / DISABLED / WAITING):
 [docs/STATUS.md](docs/STATUS.md).
 

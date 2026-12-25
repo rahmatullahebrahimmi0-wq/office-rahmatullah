@@ -72,6 +72,8 @@ class Settings:
     cloudflare_image_steps: int = 4
     cloudflare_base_url: str = "https://api.cloudflare.com/client/v4"
     image_provider: str = "auto"
+    venice_image_model: str = "flux-2-pro"
+    venice_image_safe_mode: bool = True
     mobilerun_api_key: str = ""
     mobilerun_base_url: str = "https://api.mobilerun.ai/v1"
     mobilerun_device_id: str = ""
@@ -178,6 +180,8 @@ class Settings:
                 "CLOUDFLARE_BASE_URL", "https://api.cloudflare.com/client/v4"
             ).rstrip("/"),
             image_provider=_env("IMAGE_PROVIDER", "auto").lower(),
+            venice_image_model=_env("VENICE_IMAGE_MODEL", "flux-2-pro"),
+            venice_image_safe_mode=_env_bool("VENICE_IMAGE_SAFE_MODE", True),
             mobilerun_api_key=_env("MOBILERUN_API_KEY"),
             mobilerun_base_url=_env(
                 "MOBILERUN_BASE_URL", "https://api.mobilerun.ai/v1"

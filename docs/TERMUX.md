@@ -206,7 +206,12 @@ bash scripts/gen_companions.sh --check            # فقط بررسی کلید
 bash scripts/gen_companions.sh --dry-run portrait lina
 bash scripts/gen_companions.sh portrait lina sara
 bash scripts/gen_companions.sh fullbody lina
+bash scripts/gen_companions.sh --provider pollinations portrait lina   # رایگان، بدون کلید
 ```
+
+اگر کیف پول Venice خالی باشد پاسخ `402` می‌آید و اسکریپت با پیام روشن متوقف می‌شود؛
+در آن حالت `--provider pollinations` تصویر رایگان می‌سازد (سهمیهٔ رایگان:
+یک تصویر هر ۴۵ ثانیه برای هر شبکه، پس اسکریپت خودش فاصله را رعایت می‌کند).
 
 خروجی در `static/lounge/raw/` می‌رود (در `.gitignore`) و یک فایل
 `manifest.jsonl` کنارش ساخته می‌شود. درخواست‌های حاوی واژه‌های غیرمجاز

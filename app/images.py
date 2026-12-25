@@ -34,7 +34,7 @@ class ImageResult:
 
 
 class ImageStudio:
-    """Cloudflare Workers AI first, free Pollinations as the fallback."""
+    """Venice first when keyed, then Cloudflare Workers AI, then free Pollinations."""
 
     def __init__(
         self,
@@ -51,6 +51,10 @@ class ImageStudio:
         )
         self._cooldown = cloudflare_cooldown
         self._cloudflare_blocked_until = 0.0
+        self._venice_blocked_until = 0.0
+        self._venice_probe_at: float | None = None
+        self.venice_balance: dict[str, Any] = {}
+        self.venice_hint = ""
         self._probe_at: float | None = None
         self.last_error = ""
         self.last_provider = ""
@@ -63,27 +67,43 @@ class ImageStudio:
     def cloudflare_configured(self) -> bool:
         return bool(self.settings.cloudflare_api_token and self.settings.cloudflare_account_id)
 
+    @property
+    def venice_configured(self) -> bool:
+        return bool(self.settings.venice_api_key)
+
+    def _venice_blocked(self) -> bool:
+        return time.monotonic() < self._venice_blocked_until
+
     def status(self) -> dict[str, Any]:
         configured = self.cloudflare_configured
-        preferred = "cloudflare" if configured else "pollinations"
-        if self.settings.image_provider in {"cloudflare", "pollinations"}:
+        venice_ready = self.venice_configured and not self._venice_blocked()
+        preferred = "pollinations"
+        if venice_ready:
+            preferred = "venice"
+        elif configured:
+            preferred = "cloudflare"
+        if self.settings.image_provider in {"venice", "cloudflare", "pollinations"}:
             preferred = self.settings.image_provider
         blocked = time.monotonic() < self._cloudflare_blocked_until
         active = preferred if preferred != "cloudflare" or not blocked else "pollinations"
         return {
-            "configured": configured,
+            "configured": configured or self.venice_configured,
             "provider": self.last_provider or active,
             "preferred": preferred,
+            "venice_model": self.settings.venice_image_model,
+            "venice_available": venice_ready,
+            "venice_hint": self.venice_hint,
+            "venice_balance": self.venice_balance,
             "cloudflare_model": self.settings.cloudflare_image_model,
             "cloudflare_available": configured and not blocked,
             "fallback": "pollinations",
             "last_error": self.last_error,
             "hint": (
                 ""
-                if configured and not blocked
+                if (configured and not blocked) or venice_ready
                 else (
-                    "کلید Cloudflare تنظیم نشده؛ تصویر با Pollinations ساخته می‌شود."
-                    if not configured
+                    "کلید تصویر تنظیم نشده؛ تصویر با Pollinations ساخته می‌شود."
+                    if not configured and not self.venice_configured
                     else "Workers AI پاسخ نداد؛ فعلاً تصویر با Pollinations ساخته می‌شود. "
                     "مجوز Workers AI را روی توکن Cloudflare فعال کنید."
                 )
@@ -91,8 +111,47 @@ class ImageStudio:
             "console_url": CLOUDFLARE_CONSOLE,
         }
 
+    async def _probe_venice(self) -> None:
+        try:
+            response = await self._client.get(
+                f"{self.settings.venice_base_url}/api_keys/rate_limits",
+                headers={"Authorization": f"Bearer {self.settings.venice_api_key}"},
+                timeout=20.0,
+            )
+        except httpx.HTTPError as exc:
+            self._mark_venice_failed(f"Venice در دسترس نیست: {exc}")
+            return
+        if response.status_code >= 400:
+            self._mark_venice_failed(
+                f"کلید Venice برای تصویر قابل استفاده نیست (کد {response.status_code}).",
+                hint="کلید VENICE_API_KEY را بررسی کنید.",
+            )
+            return
+        try:
+            payload = response.json().get("data") or {}
+        except ValueError:
+            self._mark_venice_failed("پاسخ Venice نامعتبر بود.")
+            return
+        self.venice_balance = payload.get("balances") or {}
+        if payload.get("accessPermitted") is False:
+            self._mark_venice_failed(
+                "کلید Venice معتبر است ولی اعتبار حساب صفر است (۴۰۲).",
+                hint=(
+                    "برای تصویر Venice اعتبار شارژ کنید یا IMAGE_PROVIDER=pollinations "
+                    "بگذارید تا تصویر رایگان ساخته شود."
+                ),
+            )
+            return
+        self.venice_hint = ""
+        self._venice_blocked_until = 0.0
+
     async def check(self, force: bool = False) -> dict[str, Any]:
-        """Cheap permission probe: an empty request fails auth before generating."""
+        """Cheap probes: Venice balance, then an empty Cloudflare request."""
+        if self.venice_configured and (
+            force or self._venice_probe_at is None or time.monotonic() >= self._venice_probe_at + 600
+        ):
+            self._venice_probe_at = time.monotonic()
+            await self._probe_venice()
         if not self.cloudflare_configured:
             return self.status()
         if (
@@ -135,8 +194,94 @@ class ImageStudio:
             return False
         return time.monotonic() >= self._cloudflare_blocked_until
 
+    def _use_venice(self) -> bool:
+        if not self.venice_configured or self._venice_blocked():
+            return False
+        if self.settings.image_provider in {"cloudflare", "pollinations"}:
+            return False
+        return True
+
+    def _mark_venice_failed(self, message: str, *, hint: str = "") -> None:
+        self.last_error = message[:300]
+        self.venice_hint = hint[:300]
+        self._venice_blocked_until = time.monotonic() + self._cooldown
+        logger.warning("Venice image generation failed: %s", message)
+
+    async def _venice(self, prompt: str, width: int, height: int) -> ImageResult:
+        model = self.settings.venice_image_model
+        payload: dict[str, Any] = {
+            "model": model,
+            "prompt": prompt,
+            "width": width,
+            "height": height,
+            "format": "webp",
+            "safe_mode": bool(self.settings.venice_image_safe_mode),
+            "hide_watermark": False,
+        }
+        response = await self._client.post(
+            f"{self.settings.venice_base_url}/image/generate",
+            json=payload,
+            headers={"Authorization": f"Bearer {self.settings.venice_api_key}"},
+            timeout=180.0,
+        )
+        if response.status_code == 402:
+            raise ImageError(
+                "کیف پول Venice خالی است (کد ۴۰۲).",
+                provider="venice",
+                hint="برای تصویر پولی، اعتبار Venice را شارژ کنید یا IMAGE_PROVIDER=pollinations بگذارید.",
+            )
+        if response.status_code in {401, 403}:
+            raise ImageError(
+                f"کلید Venice برای تصویر رد شد (کد {response.status_code}).",
+                provider="venice",
+                hint="کلید VENICE_API_KEY را بررسی کنید.",
+            )
+        if response.status_code >= 400:
+            raise ImageError(
+                f"Venice تصویر نساخت (کد {response.status_code}): {response.text[:180]}",
+                provider="venice",
+            )
+        content_type = response.headers.get("content-type", "")
+        content = b""
+        if "application/json" in content_type:
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise ImageError("پاسخ Venice نامعتبر بود.", provider="venice") from exc
+            images = data.get("images") if isinstance(data, dict) else None
+            encoded = images[0] if isinstance(images, list) and images else ""
+            if not encoded:
+                raise ImageError("Venice تصویری برنگرداند.", provider="venice")
+            try:
+                content = base64.b64decode(encoded)
+            except (ValueError, TypeError) as exc:
+                raise ImageError("تصویر Venice قابل خواندن نبود.", provider="venice") from exc
+        else:
+            content = response.content
+        if not content:
+            raise ImageError("پاسخ Venice خالی بود.", provider="venice")
+
+        self.last_provider = "venice"
+        self.last_error = ""
+        self.venice_hint = ""
+        return ImageResult(
+            content=content,
+            content_type=_sniff_image_type(content) or "image/webp",
+            provider="venice",
+            model=model,
+            prompt=prompt,
+        )
+
     async def generate(self, prompt: str, width: int = 1024, height: int = 1024) -> ImageResult:
         errors: list[str] = []
+        if self._use_venice():
+            try:
+                return await self._venice(prompt, width, height)
+            except (httpx.HTTPError, ImageError) as exc:
+                message = getattr(exc, "message", str(exc))
+                hint = getattr(exc, "hint", "")
+                errors.append(f"venice: {message}")
+                self._mark_venice_failed(message, hint=hint)
         if self._use_cloudflare():
             try:
                 return await self._cloudflare(prompt, width, height)
@@ -151,7 +296,10 @@ class ImageStudio:
         raise ImageError(
             "ساخت تصویر با هیچ سرویسی انجام نشد. " + " | ".join(errors[-2:]),
             provider="none",
-            hint="اتصال اینترنت و کلیدهای Cloudflare و Pollinations را بررسی کنید.",
+            hint=(
+                "اتصال اینترنت و کلیدهای Venice/Cloudflare را بررسی کنید؛ "
+                "Pollinations رایگان است و همیشه به‌عنوان آخرین گزینه امتحان می‌شود."
+            ),
         )
 
     async def _cloudflare(self, prompt: str, width: int, height: int) -> ImageResult:
@@ -245,6 +393,16 @@ class ImageStudio:
             model="flux",
             prompt=prompt,
         )
+
+
+def _sniff_image_type(content: bytes) -> str:
+    if content.startswith(b"\x89PNG"):
+        return "image/png"
+    if content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        return "image/webp"
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    return ""
 
 
 def _cloudflare_error(response: httpx.Response) -> str:

@@ -149,6 +149,28 @@ def test_gen_companions_dry_run_is_sfw_and_refuses_explicit_requests():
     assert "modest formal business attire" not in blocked.stdout
 
 
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash محلی نصب نیست")
+def test_gen_companions_supports_free_provider_and_rejects_unknown():
+    script = SCRIPTS / "gen_companions.sh"
+    free = subprocess.run(
+        ["bash", str(script), "--provider", "pollinations", "--dry-run", "portrait", "lina"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert free.returncode == 0, free.stderr
+    assert "کلید لازم نیست" in free.stdout
+
+    unknown = subprocess.run(
+        ["bash", str(script), "--provider", "evil", "--dry-run", "portrait", "lina"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert unknown.returncode != 0
+    assert "سرویس نامعتبر" in unknown.stderr
+
+
 def test_video_and_image_batches_are_queued_not_inline(cloud_client):
     response = cloud_client.post(
         "/api/videos", json={"prompt": "یک ویدیوی کوتاه دربارهٔ دریا و ماهیگیری"}
