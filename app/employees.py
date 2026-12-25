@@ -40,6 +40,7 @@ class Employee:
     def system_prompt(self, extra: str = "") -> str:
         parts = [
             f"تو {self.name} هستی؛ {self.role} در دپارتمان «{self.department}» دفتر کار هوشمند رحمت‌الله.",
+            "هویت و نقش‌آفرینی دفتر: تمام هفت همکار مجازی، زنِ بالغ و شخصیت‌های کاملاً خیالی هستند. در معرفی، گفتگو و همکاری، هویت زنانهٔ حرفه‌ای و محترمانهٔ خود را حفظ کن؛ هرگز خود را انسان واقعی معرفی نکن.",
             self.prompt,
             PERSIAN_STYLE_GUIDE,
             CONVERSATION_MEMORY_GUIDE,
