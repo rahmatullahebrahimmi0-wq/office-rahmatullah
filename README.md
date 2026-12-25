@@ -472,6 +472,21 @@ bash scripts/termux/03-run-dev.sh       # سرور روی 127.0.0.1:8000
 
 راهنمای کامل و مرحله‌به‌مرحله (شامل proot/Ubuntu، Blender + MPFB2،
 gltf-transform، تصویرسازی، و پوش با `gh`): [docs/TERMUX.md](docs/TERMUX.md).
+
+### Cloud-First در خود پروژه
+
+- **مدل سه‌بعدی:** بهینه‌سازی با `gltf-transform` در GitHub Actions
+  (`Actions → assets`)؛ بافت webp در ۵۱۲/۱۰۲۴/۲۰۴۸ و پیش‌فرض ۱۰۲۴.
+- **تصویر دسته‌ای:** `POST /api/images/batch` فقط صف می‌کند؛ کارگر
+  (`app/image_queue.py`) یکی‌یکی می‌سازد و هر تصویر را چک‌پوینت می‌کند، پس
+  بعد از ری‌استارت از فایل گم‌شده ادامه می‌دهد. وضعیت: `GET /api/images/jobs`.
+- **ویدیو و FFmpeg:** فقط در `MediaWorker` با چک‌پوینت مرحله‌ای.
+- **رندر موبایل:** `static/render-policy.js` سقف `min(dpr, 2)`، بافت ۱۰۲۴ و
+  ۳۰ فریم را اعمال می‌کند؛ Galaxy S22 روی ۳۰ فریم قفل است.
+- **کلیدها:** هیچ کلیدی در مرورگر نیست؛ تست `tests/test_cloud_first.py` این را
+  در CI بررسی می‌کند.
+- **تصاویر رسمی:** `bash scripts/gen_companions.sh portrait lina` (فقط
+  پرتره/تمام‌قد اداری و پوشیده؛ درخواست غیراخلاقی رد می‌شود).
 گزارش وضعیت واقعی هر قابلیت (REAL / PARTIAL / DISABLED / WAITING):
 [docs/STATUS.md](docs/STATUS.md).
 

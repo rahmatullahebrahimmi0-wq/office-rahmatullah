@@ -1,6 +1,7 @@
 """Test helpers: deterministic fakes for external services."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from app.composio_client import ComposioError, Connection
@@ -132,6 +133,43 @@ class FakeComposio:
             code="permission",
             hint="دسترسی connected_accounts را در داشبورد Composio روی write بگذارید.",
         )
+
+    async def aclose(self) -> None:
+        return None
+
+
+class FakeImages:
+    """Deterministic stand-in for ImageStudio; records every generate call."""
+
+    def __init__(self, *, fail_on: set[int] | None = None, content: bytes = b"\x89PNG\r\n\x1a\nfake"):
+        self.fail_on = fail_on or set()
+        self.content = content
+        self.calls: list[tuple[str, int, int]] = []
+
+    async def generate(self, prompt: str, width: int = 1024, height: int = 1024):
+        index = len(self.calls)
+        self.calls.append((prompt, width, height))
+        if index in self.fail_on:
+            raise RuntimeError("provider rejected this prompt")
+        return SimpleNamespace(
+            content=self.content + str(index).encode(),
+            content_type="image/png",
+            provider="fake",
+            model="fake-image",
+            prompt=prompt,
+        )
+
+    async def check(self, force: bool = False) -> dict[str, Any]:
+        return {
+            "configured": True,
+            "provider": "fake",
+            "preferred": "fake",
+            "cloudflare_model": "",
+            "cloudflare_available": False,
+            "fallback": "pollinations",
+            "last_error": "",
+            "ok": True,
+        }
 
     async def aclose(self) -> None:
         return None

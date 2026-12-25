@@ -1899,10 +1899,46 @@
     IDLE: "idle", ERROR: "error", OFFLINE: "offline",
   };
 
+  const RENDER_POLICY = (() => {
+    const policy = window.OfficeRenderPolicy;
+    const input = {
+      userAgent: navigator.userAgent,
+      devicePixelRatio: window.devicePixelRatio || 1,
+      screenWidth: window.screen ? window.screen.width : 0,
+      maxTouchPoints: navigator.maxTouchPoints || 0,
+      coarsePointer: !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches),
+      quality: "balanced",
+    };
+    if (policy && typeof policy.resolveRenderPolicy === "function") {
+      return policy.resolveRenderPolicy(input);
+    }
+    return {
+      version: 0, tier: "desktop", device: "unknown", quality: "balanced",
+      pixelRatio: Math.min(input.devicePixelRatio, 2), maxPixelRatio: 2, maxFps: 30,
+      lockedFps: 0, maxTextureSize: 1024, lodTextureSize: 512, anisotropy: 4,
+      detail: 21, shadows: false, fog: true, precision: "highp", antialias: true,
+      label: "۳۰ FPS · بافت ۱۰۲۴",
+    };
+  })();
+
+  window.officeRenderPolicy = RENDER_POLICY;
+
+  const clampPixelRatio = (ratio) => {
+    const api = window.OfficeRenderPolicy;
+    if (api && typeof api.clampPixelRatio === "function") return api.clampPixelRatio(ratio, RENDER_POLICY);
+    return Math.min(ratio || 1, RENDER_POLICY.maxPixelRatio || 2);
+  };
+
+  const clampTextureSize = (size) => {
+    const api = window.OfficeRenderPolicy;
+    if (api && typeof api.clampTextureSize === "function") return api.clampTextureSize(size, RENDER_POLICY);
+    return Math.min(size || RENDER_POLICY.maxTextureSize, RENDER_POLICY.maxTextureSize);
+  };
+
   const QUALITY_PRESETS = {
-    low: { pixelRatio: 1, fps: 24, detail: 13, fog: true, label: "۲۴ FPS · سبک" },
-    balanced: { pixelRatio: Math.min(window.devicePixelRatio || 1, 1.4), fps: 30, detail: 21, fog: true, label: "۳۰ FPS · متعادل" },
-    high: { pixelRatio: Math.min(window.devicePixelRatio || 1, 2), fps: 45, detail: 48, fog: false, label: "شفاف · ۴۵ FPS" },
+    low: { pixelRatio: clampPixelRatio(1), fps: Math.min(24, RENDER_POLICY.maxFps), detail: Math.min(13, RENDER_POLICY.detail), fog: true, label: "۲۴ FPS · سبک" },
+    balanced: { pixelRatio: clampPixelRatio(Math.min(window.devicePixelRatio || 1, 1.4)), fps: Math.min(30, RENDER_POLICY.maxFps), detail: Math.min(21, RENDER_POLICY.detail), fog: true, label: "۳۰ FPS · متعادل" },
+    high: { pixelRatio: clampPixelRatio(Math.min(window.devicePixelRatio || 1, 2)), fps: Math.min(45, RENDER_POLICY.maxFps), detail: Math.min(48, RENDER_POLICY.detail), fog: RENDER_POLICY.tier === "mobile" ? true : false, label: RENDER_POLICY.tier === "mobile" ? "۳۰ FPS · موبایل" : "شفاف · ۴۵ FPS" },
   };
 
   const office3d = {
@@ -1929,8 +1965,9 @@
     observer: null,
     pointerStart: null,
     hoverPending: null,
-    quality: "high",
-    targetFPS: 30,
+    quality: RENDER_POLICY.tier === "mobile" ? "balanced" : "high",
+    targetFPS: RENDER_POLICY.maxFps,
+    policy: RENDER_POLICY,
     lastFrameAt: 0,
     fpsFrames: 0,
     fpsAt: 0,
@@ -2065,9 +2102,29 @@
     return { ...base, accent: employee.accent || base.accent };
   }
 
+  function guardTextureSize(texture) {
+    const image = texture && texture.image;
+    if (!image) return texture;
+    const max = RENDER_POLICY.maxTextureSize;
+    const width = Number(image.width || image.videoWidth || 0);
+    const height = Number(image.height || image.videoHeight || 0);
+    if (!width || !height || (width <= max && height <= max)) return texture;
+    const scale = max / Math.max(width, height);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return texture;
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    texture.image = canvas;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
   function sharpenOfficeTexture(texture) {
     if (!texture) return texture;
-    texture.anisotropy = office3d.maxAnisotropy || 4;
+    guardTextureSize(texture);
+    texture.anisotropy = Math.min(office3d.maxAnisotropy || 4, RENDER_POLICY.anisotropy || 4);
     if (window.THREE) {
       texture.minFilter = THREE.LinearMipmapLinearFilter;
       texture.magFilter = THREE.LinearFilter;
@@ -2078,8 +2135,8 @@
 
   function makeLabelTexture(title, subtitle, accent, width = 512, height = 160) {
     const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = clampTextureSize(width);
+    canvas.height = clampTextureSize(height);
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
     const gradient = ctx.createLinearGradient(0, 0, width, height);
@@ -2109,8 +2166,8 @@
 
   function makeScreenState(employee, profile) {
     const canvas = document.createElement("canvas");
-    canvas.width = 512;
-    canvas.height = 256;
+    canvas.width = clampTextureSize(512);
+    canvas.height = clampTextureSize(256);
     const ctx = canvas.getContext("2d");
     const texture = new THREE.CanvasTexture(canvas);
     texture.encoding = THREE.sRGBEncoding;
@@ -3396,13 +3453,16 @@
   function applyQuality(name) {
     const quality = QUALITY_PRESETS[name] || QUALITY_PRESETS.balanced;
     office3d.quality = QUALITY_PRESETS[name] ? name : "balanced";
-    office3d.targetFPS = quality.fps;
+    office3d.targetFPS = Math.min(quality.fps, RENDER_POLICY.maxFps);
     const fps = $("#office3dFps");
-    if (fps) fps.textContent = quality.label;
+    if (fps) {
+      fps.textContent = quality.label;
+      fps.title = RENDER_POLICY.label;
+    }
     const select = $("#office3dQuality");
     if (select) select.value = office3d.quality;
     if (!office3d.ready || !office3d.renderer) return;
-    office3d.renderer.setPixelRatio(quality.pixelRatio);
+    office3d.renderer.setPixelRatio(clampPixelRatio(quality.pixelRatio));
     office3d.renderer.setSize(
       office3d.renderer.domElement.clientWidth || 640,
       office3d.renderer.domElement.clientHeight || 460,
@@ -3762,11 +3822,11 @@
     let renderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: RENDER_POLICY.antialias !== false,
         alpha: false,
         powerPreference: "high-performance",
         stencil: false,
-        precision: "highp",
+        precision: RENDER_POLICY.precision || "highp",
       });
     } catch (error) {
       failOffice3D("ساخت WebGL ناموفق بود؛ نمای دو‌بعدی جایگزین فعال شد.");
@@ -3775,7 +3835,7 @@
     if (renderer.capabilities?.getMaxAnisotropy) {
       office3d.maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
     }
-    renderer.setPixelRatio(QUALITY_PRESETS[office3d.quality].pixelRatio);
+    renderer.setPixelRatio(clampPixelRatio(QUALITY_PRESETS[office3d.quality].pixelRatio));
     renderer.setSize(width, height, false);
     renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;

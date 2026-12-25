@@ -34,7 +34,9 @@
 | `07-gltf` optimize | REAL | نصب و اجرای `gltf-transform` روی فایل نمونه در همین محیط |
 | KTX2 (`etc1s`) | WAITING | نیازمند `toktx` از KTX-Software |
 | `08-assets-venice` تصویر | WAITING | نیازمند `VENICE_API_KEY` واقعی |
-| تصویر برهنه/جنسی | DISABLED | تولید نمی‌شود؛ اسکریپت صریحاً رد می‌کند |
+| اجرای تصویر دسته‌ای بدون گوشی | REAL | صف سمت سرور؛ فایل‌ها در `data/workspace/images/<job>/` |
+| `scripts/gen_companions.sh` (SFW) | REAL | dry-run و رد پرامپت غیرمجاز تست شده؛ ساخت واقعی نیازمند کلید Venice |
+| تصویر برهنه/جنسی | DISABLED | تولید نمی‌شود؛ `gen_companions.sh` صریحاً رد می‌کند |
 | پوش خودکار شاخه | REAL | `09-push.sh` + CI سبز |
 
 ## §22 Cloud-first
@@ -42,11 +44,16 @@
 | بند | وضعیت | توضیح |
 | --- | --- | --- |
 | 22.1 کلید فقط سمت سرور | REAL | `~/.office_env` با `chmod 600`؛ هیچ کلیدی در `static/` نیست |
-| 22.2 بهینه‌سازی در Actions | REAL | `.github/workflows/assets.yml` |
-| 22.3 رده‌های رندر | PARTIAL | realtime سمت کلاینت موجود است؛ رندر 4K سمت سرور وجود ندارد |
+| 22.2 بهینه‌سازی در Actions | REAL | `.github/workflows/assets.yml`: `--texture-compress webp --texture-size 1024` + بررسی خروجی |
+| 22.3 سقف رزولوشن موبایل | REAL | `static/render-policy.js` + تست `tests/test_render_policy.py` |
+| 22.3 نسبت پیکسل min(dpr, 2) | REAL | `clampPixelRatio` در `static/app.js` |
+| 22.3 قفل ۳۰ فریم Galaxy S22 | REAL | تشخیص `SM-S901/906/908` در render-policy |
+| 22.3 رندر 4K سمت سرور | WAITING | پیاده‌سازی نشده و ادعا نمی‌شود |
 | 22.3 pixel-stream 4K | WAITING | نیازمند میزبان GPU |
-| 22.4 سیاست بافت | REAL | `07-gltf.sh` فقط 512/1024/2048 را می‌پذیرد |
-| 22.5 کارهای طولانی در صف | REAL | `app/worker.py`، `app/media_worker.py` |
+| 22.4 سیاست بافت (۱۰۲۴ موبایل / ۲۰۴۸ دسکتاپ / ۵۱۲ LOD) | REAL | `LIMITS` در render-policy + `07-gltf.sh` + workflow |
+| 22.5 صف تصویر دسته‌ای | REAL | `app/image_queue.py`، `/api/images/batch`، تست `tests/test_image_queue.py` |
+| 22.5 ویدیو و FFmpeg در صف | REAL | `app/media_worker.py` + `app/video_studio.py` با چک‌پوینت مرحله‌ای |
+| 22.1 ممنوعیت کلید در مرورگر | REAL | تست `tests/test_cloud_first.py` روی `static/**` |
 | 22.6 heartbeat هر ۱۰ دقیقه | WAITING | workflow هست، `OFFICE_URL` تنظیم نشده |
 | 22.6 برچسب uptime | PARTIAL | تا ۷ روز شاهد heartbeat، وضعیت PARTIAL می‌ماند |
 | 22.7 گزارش per-feature | REAL | همین فایل |
@@ -57,6 +64,13 @@
 - تصاویر ثابت: فعلاً همان تصاویر تولیدشده (۷۶۸×۱۰۲۴)؛ رندر ۴K سمت سرور
   پیاده‌سازی نشده و ادعا نمی‌شود.
 - Pixel-stream 4K: وجود ندارد.
+
+## آنچه اکنون خودکار است (نیازی به اجرای دستی در Termux نیست)
+
+- بهینه‌سازی glTF: `Actions → assets → Run workflow` با مسیر فایل؛ خروجی webp ۱۰۲۴ به‌صورت artifact.
+- تولید تصاویر رسمی: `bash scripts/gen_companions.sh portrait lina` (یا `fullbody`، `wardrobe`، `--dry-run`، `--check`).
+- تصویر دسته‌ای از راه API: `POST /api/images/batch` → صف کارگر با چک‌پوینت، قابل ادامه بعد از ری‌استارت.
+- سیاست رندر موبایل: خودکار در مرورگر؛ Galaxy S22 روی ۳۰ فریم و بافت ۱۰۲۴ قفل می‌شود.
 
 ## چه چیزی برای REAL شدن لازم است
 

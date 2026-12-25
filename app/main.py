@@ -21,6 +21,7 @@ from .config import BASE_DIR, Settings
 from .employees import EMPLOYEE_MAP, EMPLOYEES, MANAGER, employees_public, get_employee
 from .healing import HealingError, SelfHealingManager
 from .history import build_chat_messages
+from .image_queue import ImageQueue
 from .images import ImageStudio
 from .llm import LLMClient, LLMError
 from .media_worker import MediaWorker
@@ -109,6 +110,21 @@ class VideoCreate(BaseModel):
         cleaned = value.strip()
         if len(cleaned) < 10:
             raise ValueError("توضیح ویدیو باید حداقل ۱۰ نویسه باشد.")
+        return cleaned
+
+
+class ImageBatchCreate(BaseModel):
+    prompts: list[str] = Field(min_length=1, max_length=24)
+    label: str = Field(default="", max_length=120)
+    width: int = Field(default=1024, ge=64, le=2048)
+    height: int = Field(default=1024, ge=64, le=2048)
+
+    @field_validator("prompts")
+    @classmethod
+    def _clean_prompts(cls, values: list[str]) -> list[str]:
+        cleaned = [value.strip() for value in values if value.strip()]
+        if not cleaned:
+            raise ValueError("حداقل یک پرامپت غیرخالی لازم است.")
         return cleaned
 
 
@@ -203,6 +219,8 @@ def create_app(
     healer: Any | None = None,
     video_studio: Any | None = None,
     publishing: Any | None = None,
+    images: Any | None = None,
+    image_queue: Any | None = None,
 ) -> FastAPI:
     resolved_settings = settings or Settings.load()
     resolved_settings.ensure_dirs()
@@ -214,7 +232,7 @@ def create_app(
         app.state.llm = llm or LLMClient(resolved_settings)
         app.state.composio = composio or ComposioClient(resolved_settings)
         app.state.bamyan = bamyan or BamyanClient(resolved_settings)
-        app.state.images = ImageStudio(resolved_settings)
+        app.state.images = images or ImageStudio(resolved_settings)
         app.state.mobile = MobileRunClient(resolved_settings)
         app.state.http = httpx.AsyncClient(
             timeout=httpx.Timeout(resolved_settings.request_timeout, connect=20.0),
@@ -245,6 +263,11 @@ def create_app(
             publishing=app.state.publishing,
             version=APP_VERSION,
         )
+        app.state.image_queue = image_queue or ImageQueue(
+            store=app.state.store,
+            settings=resolved_settings,
+            images=app.state.images,
+        )
         app.state.orchestrator = Orchestrator(
             settings=resolved_settings,
             store=app.state.store,
@@ -274,6 +297,7 @@ def create_app(
         await app.state.scheduler.start()
         await app.state.worker.start()
         await app.state.media_worker.start()
+        await app.state.image_queue.start()
         warmup = getattr(app.state.llm, "warmup", None)
         if warmup:
             await warmup()
@@ -287,6 +311,7 @@ def create_app(
         try:
             yield
         finally:
+            await app.state.image_queue.stop()
             await app.state.media_worker.stop()
             await app.state.worker.stop()
             await app.state.scheduler.stop()
@@ -711,6 +736,8 @@ def create_app(
             mobile_status = mobile_result
         worker_status = request.app.state.worker.status()
         media_status = request.app.state.media_worker.status()
+        images_status = await request.app.state.images.check()
+        images_status["queue"] = request.app.state.image_queue.status()
         runtime = deployment_report(
             resolved_settings,
             request.app.state.store,
@@ -726,7 +753,7 @@ def create_app(
             "composio": composio_status,
             "bamyan": bamyan_status,
             "mobile": mobile_status,
-            "images": await request.app.state.images.check(),
+            "images": images_status,
             "github": {
                 "configured": bool(request.app.state.settings.github_token),
                 "owner": request.app.state.settings.github_owner,
@@ -1285,6 +1312,43 @@ def create_app(
         except HealingError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"issue": issue, "status": request.app.state.healer.status()}
+
+    @app.post("/api/images/batch", status_code=202)
+    async def create_image_batch(
+        payload: ImageBatchCreate, request: Request
+    ) -> dict[str, Any]:
+        try:
+            job = request.app.state.image_queue.create_job(
+                payload.prompts,
+                label=payload.label,
+                width=payload.width,
+                height=payload.height,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"job_id": job["id"], "job": job}
+
+    @app.get("/api/images/jobs")
+    async def list_image_batches(
+        request: Request, limit: int = 20, status: str = ""
+    ) -> dict[str, Any]:
+        limit = min(max(limit, 1), 100)
+        jobs = request.app.state.store.list_image_jobs(limit=limit, status=status)
+        return {"jobs": jobs, "queue": request.app.state.image_queue.status()}
+
+    @app.get("/api/images/jobs/{job_id}")
+    async def get_image_batch(job_id: str, request: Request) -> dict[str, Any]:
+        job = request.app.state.store.get_image_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="دستهٔ تصاویر پیدا نشد.")
+        return {"job": job}
+
+    @app.post("/api/images/jobs/{job_id}/cancel", status_code=202)
+    async def cancel_image_batch(job_id: str, request: Request) -> dict[str, Any]:
+        job = request.app.state.image_queue.cancel(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="دستهٔ تصاویر پیدا نشد.")
+        return {"job": job}
 
     @app.get("/api/cinema/status")
     async def cinema_status(request: Request) -> dict[str, Any]:

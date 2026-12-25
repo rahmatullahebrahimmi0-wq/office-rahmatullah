@@ -127,6 +127,28 @@ VIDEO_FIELDS = {
     "duration_ms",
 }
 
+IMAGE_FIELDS = {
+    "status",
+    "label",
+    "total",
+    "completed",
+    "failed",
+    "prompts_json",
+    "files_json",
+    "errors_json",
+    "width",
+    "height",
+    "worker_id",
+    "resumed_count",
+    "heartbeat_at",
+    "error",
+    "meta_json",
+    "updated_at",
+    "started_at",
+    "finished_at",
+    "duration_ms",
+}
+
 PUBLISH_FIELDS = {
     "video_job_id",
     "source_path",
@@ -460,6 +482,31 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_publish_jobs_status
                     ON publish_jobs (status, created_at);
+                CREATE TABLE IF NOT EXISTS image_jobs (
+                    id TEXT PRIMARY KEY,
+                    label TEXT DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    total INTEGER NOT NULL DEFAULT 0,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    failed INTEGER NOT NULL DEFAULT 0,
+                    prompts_json TEXT NOT NULL DEFAULT '[]',
+                    files_json TEXT NOT NULL DEFAULT '[]',
+                    errors_json TEXT NOT NULL DEFAULT '[]',
+                    width INTEGER NOT NULL DEFAULT 1024,
+                    height INTEGER NOT NULL DEFAULT 1024,
+                    worker_id TEXT DEFAULT '',
+                    resumed_count INTEGER NOT NULL DEFAULT 0,
+                    heartbeat_at TEXT DEFAULT '',
+                    error TEXT DEFAULT '',
+                    meta_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    started_at TEXT DEFAULT '',
+                    finished_at TEXT DEFAULT '',
+                    duration_ms INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_image_jobs_status
+                    ON image_jobs (status, created_at);
                 CREATE TABLE IF NOT EXISTS media_worker_state (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     worker_id TEXT NOT NULL DEFAULT '',
@@ -1752,6 +1799,106 @@ class Store:
         ).fetchall()
         return {str(row["status"]): int(row["total"]) for row in rows}
 
+    # ---------------------------- image jobs ----------------------------
+
+    def create_image_job(
+        self,
+        *,
+        prompts: list[str],
+        label: str = "",
+        width: int = 1024,
+        height: int = 1024,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        job_id = new_id("img_")
+        timestamp = now_iso()
+        cleaned = [str(prompt).strip() for prompt in prompts if str(prompt).strip()]
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO image_jobs
+                    (id, label, status, total, prompts_json, width, height,
+                     meta_json, created_at, updated_at)
+                VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    label.strip(),
+                    len(cleaned),
+                    json.dumps(cleaned, ensure_ascii=False),
+                    int(width),
+                    int(height),
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            self._conn.commit()
+        return self.get_image_job(job_id)
+
+    def get_image_job(self, job_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM image_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+        return _image_row(row) if row else None
+
+    def list_image_jobs(self, limit: int = 20, status: str = "") -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 100)
+        if status:
+            rows = self._conn.execute(
+                "SELECT * FROM image_jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                (status, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM image_jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [_image_row(row) for row in rows]
+
+    def update_image_job(self, job_id: str, **fields: Any) -> None:
+        clean = {key: value for key, value in fields.items() if key in IMAGE_FIELDS}
+        if not clean:
+            return
+        clean.setdefault("updated_at", now_iso())
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE image_jobs SET {assignments} WHERE id = ?",
+                (*clean.values(), job_id),
+            )
+            self._conn.commit()
+
+    def list_incomplete_image_jobs(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM image_jobs WHERE status IN ('queued', 'running') "
+            "ORDER BY created_at ASC"
+        ).fetchall()
+        return [_image_row(row) for row in rows]
+
+    def next_queued_image_job(self) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM image_jobs WHERE status = 'queued' "
+            "ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
+        return _image_row(row) if row else None
+
+    def bump_image_resumes(self, job_id: str) -> int:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE image_jobs SET resumed_count = resumed_count + 1, updated_at = ? "
+                "WHERE id = ?",
+                (now_iso(), job_id),
+            )
+            self._conn.commit()
+        job = self.get_image_job(job_id)
+        return int(job["resumed_count"]) if job else 0
+
+    def image_counts(self) -> dict[str, int]:
+        rows = self._conn.execute(
+            "SELECT status, COUNT(*) AS total FROM image_jobs GROUP BY status"
+        ).fetchall()
+        return {str(row["status"]): int(row["total"]) for row in rows}
+
     # -------------------------- media worker state --------------------------
 
     def set_media_worker_state(self, **fields: Any) -> dict[str, Any]:
@@ -1869,6 +2016,44 @@ def _publish_row(row: sqlite3.Row) -> dict[str, Any]:
         "updated_at": row["updated_at"],
         "started_at": row["started_at"] or "",
         "finished_at": row["finished_at"] or "",
+    }
+
+
+def _image_row(row: sqlite3.Row) -> dict[str, Any]:
+    prompts = _load_json(row["prompts_json"] or "[]", [])
+    if not isinstance(prompts, list):
+        prompts = []
+    files = _load_json(row["files_json"] or "[]", [])
+    if not isinstance(files, list):
+        files = []
+    errors = _load_json(row["errors_json"] or "[]", [])
+    if not isinstance(errors, list):
+        errors = []
+    total = int(row["total"] or 0)
+    completed = int(row["completed"] or 0)
+    return {
+        "id": row["id"],
+        "label": row["label"] or "",
+        "status": row["status"],
+        "total": total,
+        "completed": completed,
+        "failed": int(row["failed"] or 0),
+        "progress": int(round(100 * completed / total)) if total else 0,
+        "prompts": [str(item) for item in prompts],
+        "files": [str(item) for item in files],
+        "errors": [str(item) for item in errors],
+        "width": int(row["width"] or 1024),
+        "height": int(row["height"] or 1024),
+        "worker_id": row["worker_id"] or "",
+        "resumed_count": int(row["resumed_count"] or 0),
+        "heartbeat_at": row["heartbeat_at"] or "",
+        "error": row["error"] or "",
+        "meta": _load_json(row["meta_json"] or "{}", {}),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "started_at": row["started_at"] or "",
+        "finished_at": row["finished_at"] or "",
+        "duration_ms": int(row["duration_ms"] or 0),
     }
 
 

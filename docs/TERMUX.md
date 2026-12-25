@@ -199,6 +199,19 @@ bash scripts/termux/08-assets-venice.sh lina fullbody wardrobe
 یا جنسی انجام نمی‌شود. انواع مجاز: `portrait`، `fullbody`، `wardrobe`
 (پیش‌نمایش لباس روی مانکن، بدون شخص).
 
+مسیر کوتاه‌تر با اسکریپت اختصاصی (پرتره و تمام‌قد رسمی شرکتی):
+
+```bash
+bash scripts/gen_companions.sh --check            # فقط بررسی کلید
+bash scripts/gen_companions.sh --dry-run portrait lina
+bash scripts/gen_companions.sh portrait lina sara
+bash scripts/gen_companions.sh fullbody lina
+```
+
+خروجی در `static/lounge/raw/` می‌رود (در `.gitignore`) و یک فایل
+`manifest.jsonl` کنارش ساخته می‌شود. درخواست‌های حاوی واژه‌های غیرمجاز
+پیش از ارسال رد می‌شوند.
+
 ## مرحلهٔ ۰۹ — پوش
 
 ```bash
@@ -218,6 +231,21 @@ bash scripts/termux/09-push.sh --login
 bash scripts/termux/09-push.sh -m "fix: ..."            # شاخهٔ فعلی
 bash scripts/termux/09-push.sh -m "fix: ..." --main     # صریحاً main
 ```
+
+## کارهایی که دیگر دستی لازم نیست
+
+بخش ۲۲ (Cloud-First) داخل خود پروژه پیاده شده است:
+
+| کار | جای انجام | چطور |
+| --- | --- | --- |
+| بهینه‌سازی glTF (webp، ۱۰۲۴) | GitHub Actions | `Actions → assets → Run workflow` با مسیر فایل |
+| تصویر دسته‌ای | صف کارگر سرور | `POST /api/images/batch` سپس `GET /api/images/jobs/{id}` |
+| ویدیو و FFmpeg | صف کارگر سرور | `POST /api/videos` (202) و چک‌پوینت مرحله‌ای |
+| سیاست رندر موبایل | خود مرورگر | `static/render-policy.js`؛ S22 = ۳۰ فریم، بافت ۱۰۲۴، `min(dpr,2)` |
+| نگه‌داشتن سرویس بیدار | Actions | `heartbeat.yml` هر ۱۰ دقیقه (نیازمند `OFFICE_URL`) |
+
+یعنی روی گوشی فقط `00-bootstrap`، `02-app-setup`، `04-secrets` و
+`03-run-dev` لازم است؛ بقیه مراحل برای حالت آفلاین/پروت یا تولید دارایی است.
 
 ## تفاوت‌ها با دستورهای خام
 

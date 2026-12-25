@@ -41,3 +41,13 @@ python -m uvicorn app.main:app --port 12000             # اجرای محلی
   Actions با `gltf-transform` (بافت webp در 512/1024/2048).
 - کلیدها فقط در `~/.office_env` (chmod 600) یا Secrets مخزن؛ هیچ کلیدی در
   `static/` و هیچ فراخوانی provider از مرورگر.
+
+## قواعد Cloud-First در کد
+
+- سیاست رندر موبایل در `static/render-policy.js` است (خالص، بدون DOM) و از
+  طریق `tests/test_render_policy.py` با Node اجرا و تست می‌شود. هر تغییر در
+  سقف بافت/فریم را همان‌جا بده، نه در `app.js`.
+- کارهای سنگین فقط در صف: `CloudWorker` (کارها)، `MediaWorker` (ویدیو/انتشار)،
+  `ImageQueue` (دستهٔ تصاویر). هندلر HTTP نباید تولید تصویر/ویدیو انجام دهد.
+- `tests/test_cloud_first.py` جلوی برگشت کلیدها یا فراخوانی مستقیم provider از
+  مرورگر را می‌گیرد؛ اگر لازم شد آدرس تازه‌ای اضافه کنی، همان تست را به‌روز کن.
