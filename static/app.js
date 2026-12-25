@@ -1421,9 +1421,14 @@
     }
     const images = status.images || {};
     if (els.imageSummary) {
+      const usingVenice = images.provider === "venice" && images.venice_available;
       const usingCloudflare = images.provider === "cloudflare" && images.cloudflare_available;
-      els.imageSummary.textContent = usingCloudflare ? "Workers AI" : "Pollinations";
-      els.imageSummary.className = usingCloudflare ? "good" : "warn";
+      els.imageSummary.textContent = usingVenice
+        ? "Venice"
+        : usingCloudflare
+          ? "Workers AI"
+          : "Pollinations";
+      els.imageSummary.className = usingVenice || usingCloudflare ? "good" : "warn";
     }
     const mobile = status.mobile || {};
     if (els.mobileSummary) {
@@ -1517,14 +1522,22 @@
         state: llm.groq_configured ? serviceState(true) : serviceState(false, true),
       },
       {
+        icon: "✦",
+        title: "Venice AI (تصویر)",
+        note: images.venice_available
+          ? `تصویر با ${images.venice_model} ساخته می‌شود.`
+          : images.venice_hint || "کلید Venice تنظیم نشده یا اعتبار ندارد؛ تصویر با گزینهٔ بعدی ساخته می‌شود.",
+        state: images.venice_available ? serviceState(true) : serviceState(false, Boolean(images.venice_hint)),
+      },
+      {
         icon: "▤",
         title: "Cloudflare Workers AI",
-        note: images.configured
-          ? images.cloudflare_available
-            ? `تصویر با ${images.cloudflare_model} ساخته می‌شود.`
-            : images.last_error || "مجوز Workers AI روی توکن Cloudflare فعال نیست."
-          : "کلید Cloudflare تنظیم نشده؛ تصویر با Pollinations ساخته می‌شود.",
-        state: images.configured && images.cloudflare_available ? serviceState(true) : serviceState(false, images.configured),
+        note: images.cloudflare_available
+          ? `تصویر با ${images.cloudflare_model} ساخته می‌شود.`
+          : images.cloudflare_error
+            ? images.cloudflare_error
+            : "مجوز Workers AI روی توکن Cloudflare فعال نیست؛ تصویر با Pollinations ساخته می‌شود.",
+        state: images.cloudflare_available ? serviceState(true) : serviceState(false, Boolean(images.cloudflare_configured ?? images.configured)),
       },
       {
         icon: "▢",
@@ -1640,6 +1653,11 @@
     }
     if (!llm.groq_configured) {
       noteParts.push("کلید <code>GROQ_API_KEY</code> تنظیم نشده؛ گفتگوی فوری و تبدیل صدای Whisper کندتر یا غیرفعال است.");
+    }
+    if (images.venice_configured && !images.venice_available) {
+      noteParts.push(
+        `کلید Venice هست ولی تصویر Venice فعال نیست: ${escapeHtml(images.venice_hint || "اعتبارحساب را بررسی کنید.")}`
+      );
     }
     if (images.configured && !images.cloudflare_available) {
       noteParts.push("توکن Cloudflare فعال است اما Workers AI اجازه نداد؛ در داشبورد Cloudflare مجوز <strong>Workers AI</strong> را به توکن بدهید.");

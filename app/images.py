@@ -53,6 +53,7 @@ class ImageStudio:
         self._cloudflare_blocked_until = 0.0
         self._venice_blocked_until = 0.0
         self._venice_probe_at: float | None = None
+        self.cloudflare_error = ""
         self.venice_balance: dict[str, Any] = {}
         self.venice_hint = ""
         self._probe_at: float | None = None
@@ -90,12 +91,14 @@ class ImageStudio:
             "configured": configured or self.venice_configured,
             "provider": self.last_provider or active,
             "preferred": preferred,
+            "venice_configured": self.venice_configured,
             "venice_model": self.settings.venice_image_model,
             "venice_available": venice_ready,
             "venice_hint": self.venice_hint,
             "venice_balance": self.venice_balance,
             "cloudflare_model": self.settings.cloudflare_image_model,
             "cloudflare_available": configured and not blocked,
+            "cloudflare_error": self.cloudflare_error,
             "fallback": "pollinations",
             "last_error": self.last_error,
             "hint": (
@@ -184,6 +187,7 @@ class ImageStudio:
 
     def _mark_cloudflare_failed(self, message: str) -> None:
         self.last_error = message[:300]
+        self.cloudflare_error = message[:300]
         self._cloudflare_blocked_until = time.monotonic() + self._cooldown
         logger.warning("Cloudflare image generation failed: %s", message)
 
@@ -359,6 +363,7 @@ class ImageStudio:
 
         self.last_provider = "cloudflare"
         self.last_error = ""
+        self.cloudflare_error = ""
         return ImageResult(
             content=content,
             content_type=content_type or "image/jpeg",

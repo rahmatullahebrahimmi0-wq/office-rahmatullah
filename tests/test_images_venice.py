@@ -148,3 +148,26 @@ async def test_all_providers_failing_mentions_venice_and_pollinations(settings):
         await studio.generate("پرتره", 512, 512)
     assert "Venice" in excinfo.value.hint
     assert "Pollinations" in excinfo.value.hint
+
+
+async def test_cloudflare_error_is_not_attributed_to_venice(settings):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.venice.ai":
+            return httpx.Response(402, json={"error": "Insufficient balance"})
+        if request.url.host == "api.cloudflare.com":
+            return httpx.Response(403, json={"errors": [{"message": "workers ai not enabled"}]})
+        return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
+
+    studio = _studio(
+        settings,
+        handler,
+        venice_api_key="vn-key",
+        cloudflare_api_token="cf-token",
+        cloudflare_account_id="cf-account",
+    )
+    result = await studio.generate("پرتره", 512, 512)
+    status = studio.status()
+    assert result.provider == "pollinations"
+    assert "Venice" in status["venice_hint"]
+    assert "Venice" not in status["cloudflare_error"]
+    assert "workers ai" in status["cloudflare_error"]
