@@ -43,6 +43,15 @@ logger = logging.getLogger("office")
 STATIC_DIR = BASE_DIR / "static"
 APP_VERSION = "2.2.0"
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+EMPLOYEE_STATUS_FA = {
+    "AVAILABLE": "آماده",
+    "IDLE": "بی‌کار",
+    "THINKING": "در حال اندیشیدن",
+    "WORKING": "در حال کار",
+    "WAITING": "در انتظار نوبت",
+    "ERROR": "خطا",
+    "OFFLINE": "خارج از دسترس",
+}
 
 
 class TaskCreate(BaseModel):
@@ -516,6 +525,134 @@ def create_app(
             employee.id, limit=10
         )
         return {"employee": profile, "worker": worker_status}
+
+    @app.get("/api/employees/{employee_id}/chat")
+    async def employee_chat_history(employee_id: str, request: Request) -> dict[str, Any]:
+        employee = EMPLOYEE_MAP.get(employee_id.strip())
+        if not employee:
+            raise HTTPException(status_code=404, detail="این کارمند پیدا نشد.")
+        store = request.app.state.store
+        conversation = store.ensure_employee_conversation(
+            employee.id, f"گفتگوی مستقیم با {employee.name}"
+        )
+        return {
+            "employee": employee.public(),
+            "conversation": conversation,
+            "messages": store.list_messages(conversation["id"], limit=200),
+        }
+
+    @app.post("/api/employees/{employee_id}/chat")
+    async def employee_chat_message(
+        employee_id: str, payload: MessageCreate, request: Request
+    ) -> dict[str, Any]:
+        employee = EMPLOYEE_MAP.get(employee_id.strip())
+        if not employee:
+            raise HTTPException(status_code=404, detail="این کارمند پیدا نشد.")
+        store = request.app.state.store
+        conversation = store.ensure_employee_conversation(
+            employee.id, f"گفتگوی مستقیم با {employee.name}"
+        )
+        conversation_id = conversation["id"]
+
+        if payload.mode == "task":
+            task = store.create_task(f"[دستور مستقیم به {employee.name}] {payload.content}")
+            user_message = store.add_message(
+                conversation_id,
+                "user",
+                payload.content,
+                task_id=task["id"],
+                agent_id=employee.id,
+                meta={"mode": "direct-task", "direct": True},
+            )
+            reply = store.add_message(
+                conversation_id,
+                "assistant",
+                (
+                    f"دستور شما ثبت شد و در صف اجرا قرار گرفت. {employee.name} و تیم دفتر "
+                    f"آن را پیگیری می‌کنند. شناسهٔ کار: {task['id']}"
+                ),
+                task_id=task["id"],
+                agent_id=employee.id,
+                meta={"mode": "direct-task-ack", "direct": True, "task_id": task["id"]},
+            )
+            request.app.state.orchestrator.launch(task["id"])
+            return {
+                "message": user_message,
+                "reply": reply,
+                "task_id": task["id"],
+                "task": task,
+                "mode": "task",
+            }
+
+        user_message = store.add_message(
+            conversation_id,
+            "user",
+            payload.content,
+            agent_id=employee.id,
+            meta={"mode": "direct", "direct": True},
+        )
+        worker_status = request.app.state.worker.status()
+        presence = collect_presence(
+            request.app.state.store,
+            worker_online=worker_status["online"],
+            available_seconds=resolved_settings.employee_available_seconds,
+        ).get(employee.id, {})
+        status_fa = EMPLOYEE_STATUS_FA.get(str(presence.get("status", "")), "نامشخص")
+        activity = str(presence.get("activity", "") or "بدون فعالیت فعال")
+        task_block = ""
+        active_task = presence.get("task") or {}
+        if active_task.get("prompt"):
+            task_block = f"\nکار در دست اجرا: {active_task['prompt'][:300]}"
+        memory_block = ""
+        recent_memory = presence.get("recent_memory") or []
+        if recent_memory:
+            memory_block = "\nآخرین گزارش‌های ثبت‌شدهٔ تو:\n" + "\n".join(
+                f"- {str(item.get('content', ''))[:260]}" for item in recent_memory[:4]
+            )
+
+        history = store.list_messages(conversation_id, limit=24)
+        messages: list[dict[str, str]] = [
+            {
+                "role": "system",
+                "content": (
+                    f"تو {employee.name} هستی؛ {employee.role} در دپارتمان "
+                    f"«{employee.department}» دفتر کار هوشمند رحمت‌الله.\n"
+                    f"{employee.prompt}\n\n"
+                    "اکنون در گفتگوی مستقیم و خصوصی با رحمت‌الله هستی. "
+                    "فارسی روان، کوتاه و دقیق پاسخ بده. وضعیت واقعی کارت را از اطلاعات زیر بخوان "
+                    "و هیچ گزارش، پیشرفت یا موفقیتی از خودت نساز. اگر از تو دستور جدید می‌خواهد، "
+                    "بگو آن را ثبت می‌کند و تیم اجرا می‌کند. اگر اطلاعات کافی نیست، صادقانه بگو.\n"
+                    f"وضعیت فعلی: {status_fa} · {activity}{task_block}{memory_block}"
+                ),
+            }
+        ]
+        for item in history[-14:]:
+            if item["role"] in {"user", "assistant"} and item["content"]:
+                messages.append({"role": item["role"], "content": item["content"][:4000]})
+
+        started = time.perf_counter()
+        try:
+            reply = await request.app.state.llm.complete(messages, temperature=0.55, max_tokens=1200)
+        except LLMError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        assistant = store.add_message(
+            conversation_id,
+            "assistant",
+            reply.text,
+            provider=reply.provider,
+            model=reply.model,
+            agent_id=employee.id,
+            meta={"mode": "direct", "direct": True, "latency_ms": reply.latency_ms},
+        )
+        return {
+            "message": user_message,
+            "reply": assistant,
+            "provider": reply.provider,
+            "model": reply.model,
+            "latency_ms": reply.latency_ms,
+            "roundtrip_ms": int((time.perf_counter() - started) * 1000),
+            "mode": "instant",
+        }
 
     @app.get("/api/status")
     async def status(request: Request) -> dict[str, Any]:

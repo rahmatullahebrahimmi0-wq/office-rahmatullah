@@ -179,6 +179,9 @@
     recorderChunks: [],
     recorderTimer: 0,
     recording: false,
+    navApplying: false,
+    employeeChatId: "",
+    employeeChat: { agentId: "", conversationId: "", mode: "chat", busy: false, messages: [] },
   };
 
   const FALLBACK_EMPLOYEES = [
@@ -592,19 +595,94 @@
     els.officeText.textContent = kind === "busy" ? "در حال اجرا" : kind === "error" ? "خطا" : "آماده";
   }
 
-  function setView(name, { updateHash = true } = {}) {
-    const allowed = ["home", "chat", "employees", "cinema", "scheduler", "stats", "healing", "settings"];
-    const target = allowed.includes(name) ? name : "home";
+  const NAV_VIEWS = ["home", "chat", "employees", "cinema", "scheduler", "stats", "healing", "settings"];
+
+  function navSnapshot() {
+    const container = $("#office3dContainer");
+    return {
+      officeApp: true,
+      view: state.view,
+      modal: state.employeeChatId || "",
+      room: office3d.roomMode?.active ? office3d.roomMode.zoneId : "",
+      fullscreen: Boolean(document.fullscreenElement || container?.classList.contains("is-cinema")),
+    };
+  }
+
+  function pushNav(extra = {}) {
+    if (state.navApplying) return;
+    try {
+      const depth = Number(window.history.state?.depth || 0) + 1;
+      const snapshot = { ...navSnapshot(), ...extra, depth };
+      window.history.pushState(snapshot, "", `#${snapshot.view || "home"}`);
+    } catch {
+      /* history is best-effort */
+    }
+  }
+
+  function replaceNav(extra = {}) {
+    if (state.navApplying) return;
+    try {
+      const depth = Number(window.history.state?.depth || 0);
+      const snapshot = { ...navSnapshot(), ...extra, depth };
+      window.history.replaceState(snapshot, "", `#${snapshot.view || "home"}`);
+    } catch {
+      /* history is best-effort */
+    }
+  }
+
+  function syncNav(extra = {}) {
+    replaceNav(extra);
+  }
+
+  function goBack() {
+    const depth = Number(window.history.state?.depth || 0);
+    if (depth > 0) {
+      try {
+        window.history.back();
+        return;
+      } catch {
+        /* fall through to in-app fallback */
+      }
+    }
+    if (state.view !== "home") {
+      setView("home");
+      return;
+    }
+    toast("همین حالا در سالن اصلی هستید.", "info", 1800);
+  }
+
+  async function applyNavSnapshot(snapshot) {
+    state.navApplying = true;
+    const snap = snapshot && snapshot.officeApp
+      ? snapshot
+      : { officeApp: true, view: "home", modal: "", room: "", fullscreen: false, depth: 0 };
+    try {
+      if (snap.fullscreen) await enterCinemaMode({ record: false });
+      else await exitCinemaMode({ record: false });
+      if (snap.view && snap.view !== state.view) {
+        setView(snap.view, { updateHash: false, record: false });
+      }
+      if (snap.modal) await openEmployeeModal(snap.modal, { record: false });
+      else closeEmployeeModal({ record: false });
+      if (snap.room) enterRoom(snap.room, { record: false });
+      else exitRoom({ record: false });
+    } finally {
+      state.navApplying = false;
+    }
+  }
+
+  function setView(name, { updateHash = true, record = true } = {}) {
+    const target = NAV_VIEWS.includes(name) ? name : "home";
+    const previous = state.view;
+    const changed = previous !== target;
     state.view = target;
+    if (target !== "employees" && office3d.roomMode?.active) exitRoom({ record: false });
     $$(".view").forEach((view) => view.classList.toggle("is-active", view.dataset.view === target));
     $$(".nav-link").forEach((link) => link.classList.toggle("is-active", link.dataset.nav === target));
     $$(".mobile-dock-link").forEach((link) => link.classList.toggle("is-active", link.dataset.nav === target));
     if (updateHash) {
-      try {
-        window.history.replaceState(null, "", `#${target}`);
-      } catch {
-        /* ignore */
-      }
+      if (record && changed) pushNav({ modal: "", room: "" });
+      else if (record) replaceNav({ modal: "", room: "" });
     }
     window.scrollTo({ top: 0, behavior: "smooth" });
     if (target !== "employees") {
@@ -633,7 +711,17 @@
     await checkAuth();
     initVoiceSupport();
     const hash = window.location.hash.replace("#", "");
-    setView(hash || "home", { updateHash: false });
+    const initialView = NAV_VIEWS.includes(hash) ? hash : "home";
+    try {
+      window.history.replaceState(
+        { officeApp: true, view: initialView, modal: "", room: "", fullscreen: false, depth: 0 },
+        "",
+        `#${initialView}`,
+      );
+    } catch {
+      /* history is best-effort */
+    }
+    setView(initialView, { updateHash: false, record: false });
     const results = await Promise.allSettled([
       loadEmployees(),
       loadStatus(),
@@ -657,9 +745,20 @@
     window.setInterval(() => {
       if (state.view === "employees") syncLiveEmployees();
     }, 20000);
-    window.addEventListener("hashchange", () => {
+    window.addEventListener("popstate", (event) => {
+      applyNavSnapshot(event.state);
+    });
+    window.addEventListener("pageshow", () => {
+      if (state.navApplying) return;
       const next = window.location.hash.replace("#", "") || "home";
-      if (next !== state.view) setView(next, { updateHash: false });
+      if (NAV_VIEWS.includes(next) && next !== state.view) {
+        setView(next, { updateHash: false, record: false });
+      }
+    });
+    window.addEventListener("hashchange", () => {
+      if (state.navApplying) return;
+      const next = window.location.hash.replace("#", "") || "home";
+      if (next !== state.view) setView(next, { updateHash: false, record: false });
     });
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -686,6 +785,7 @@
   }
 
   function bindEvents() {
+    $("#appBack")?.addEventListener("click", () => goBack());
     document.addEventListener("click", (event) => {
       const employeeCard = event.target.closest(".employee-card[data-employee]");
       if (employeeCard) {
@@ -705,6 +805,15 @@
         els.chatPrompt.value = chatPrompt.dataset.chatPrompt || "";
         updateChatCount();
         els.chatPrompt.focus();
+        return;
+      }
+      const employeeSuggest = event.target.closest("[data-employee-suggest]");
+      if (employeeSuggest) {
+        const input = $("#employeeChatInput");
+        if (input) {
+          input.value = employeeSuggest.dataset.employeeSuggest || "";
+          input.focus();
+        }
         return;
       }
       const copy = event.target.closest("[data-copy]");
@@ -1745,6 +1854,17 @@
   ];
   const OFFICE_ZONE_MAP = new Map(OFFICE_ZONES.map((zone) => [zone.id, zone]));
 
+  const ROOM_SPAWNS = {
+    entrance: { pos: [0, 1.62, 2.15], look: [0, 1.35, -1.8] },
+    reception: { pos: [1.95, 1.62, 2.18], look: [-0.9, 1.25, -0.8] },
+    executive: { pos: [-1.65, 1.62, 2.16], look: [0.2, 1.2, -1.4] },
+    engineering: { pos: [0, 1.62, 2.18], look: [0, 1.3, -1.8] },
+    video: { pos: [0, 1.62, 2.2], look: [0, 1.35, -1.8] },
+    social: { pos: [0, 1.62, 2.2], look: [0, 1.35, -1.8] },
+    library: { pos: [0, 1.62, 2.2], look: [0, 1.35, -1.8] },
+    meeting: { pos: [0, 1.62, 2.2], look: [0, 1.35, -1.5] },
+  };
+
   const AVATAR_PROFILES = {
     manager: { gender: "male", skin: "#c98f6a", hair: "#17171c", hairStyle: "short", suit: "#0a1525", shirt: "#f7f2e6", accent: "#d9b45b", glasses: true, tie: true },
     engineer: { gender: "male", skin: "#d7a17a", hair: "#241a14", hairStyle: "fade", suit: "#0b1b2f", shirt: "#7dd3fc", accent: "#7dd3fc", glasses: false, hoodie: true },
@@ -1776,9 +1896,9 @@
   };
 
   const QUALITY_PRESETS = {
-    low: { pixelRatio: 1, fps: 24, detail: 13, label: "۲۴ FPS · سبک" },
-    balanced: { pixelRatio: Math.min(window.devicePixelRatio || 1, 1.4), fps: 30, detail: 21, label: "۳۰ FPS · متعادل" },
-    high: { pixelRatio: Math.min(window.devicePixelRatio || 1, 2), fps: 45, detail: 32, label: "۴۵ FPS · بالا" },
+    low: { pixelRatio: 1, fps: 24, detail: 13, fog: true, label: "۲۴ FPS · سبک" },
+    balanced: { pixelRatio: Math.min(window.devicePixelRatio || 1, 1.4), fps: 30, detail: 21, fog: true, label: "۳۰ FPS · متعادل" },
+    high: { pixelRatio: Math.min(window.devicePixelRatio || 1, 2), fps: 45, detail: 48, fog: false, label: "شفاف · ۴۵ FPS" },
   };
 
   const office3d = {
@@ -1805,7 +1925,7 @@
     observer: null,
     pointerStart: null,
     hoverPending: null,
-    quality: "balanced",
+    quality: "high",
     targetFPS: 30,
     lastFrameAt: 0,
     fpsFrames: 0,
@@ -1820,6 +1940,11 @@
     keyLight: null,
     fillLight: null,
     resizeBound: false,
+    maxAnisotropy: 4,
+    roomMode: { active: false, zoneId: "", yaw: 0, pitch: 0, tween: null },
+    roomLook: null,
+    walkers: new Map(),
+    walkerLayer: null,
   };
 
   const OFFICE_GEO = (() => {
@@ -1936,6 +2061,17 @@
     return { ...base, accent: employee.accent || base.accent };
   }
 
+  function sharpenOfficeTexture(texture) {
+    if (!texture) return texture;
+    texture.anisotropy = office3d.maxAnisotropy || 4;
+    if (window.THREE) {
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.generateMipmaps = true;
+    }
+    return texture;
+  }
+
   function makeLabelTexture(title, subtitle, accent, width = 512, height = 160) {
     const canvas = document.createElement("canvas");
     canvas.width = width;
@@ -1962,7 +2098,7 @@
     ctx.font = "500 22px Vazirmatn, Tahoma, sans-serif";
     ctx.fillText(subtitle, width / 2, height * 0.76, width - 46);
     const texture = new THREE.CanvasTexture(canvas);
-    texture.anisotropy = 2;
+    sharpenOfficeTexture(texture);
     texture.encoding = THREE.sRGBEncoding;
     return texture;
   }
@@ -1974,7 +2110,7 @@
     const ctx = canvas.getContext("2d");
     const texture = new THREE.CanvasTexture(canvas);
     texture.encoding = THREE.sRGBEncoding;
-    texture.anisotropy = 2;
+    sharpenOfficeTexture(texture);
     const kind = {
       manager: "analytics", engineer: "code", cinema: "video", social: "social",
       researcher: "research", writer: "writing", archivist: "files",
@@ -2216,9 +2352,10 @@
     desk.labelState.texture.needsUpdate = true;
   }
 
-  function buildAvatar(employee, profile) {
+  function buildAvatar(employee, profile, options = {}) {
+    const standing = Boolean(options.standing);
     const group = new THREE.Group();
-    group.position.set(0, 0.12, -0.35);
+    group.position.set(0, standing ? 0 : 0.12, standing ? 0 : -0.35);
     const skin = officeMat(profile.skin, { roughness: 0.64, metalness: 0.02 });
     const hair = officeMat(profile.hair, { roughness: 0.72, metalness: 0.05 });
     const suit = officeMat(profile.suit, { roughness: 0.48, metalness: 0.3 });
@@ -2351,39 +2488,61 @@
       arms.push({ shoulder, elbow, hand, side, index });
     });
 
-    [-1, 1].forEach((side) => {
-      const thigh = addCylinder(group, 0.078, 0.38, suit, side * 0.105, 0.54, 0.16);
-      thigh.rotation.x = -Math.PI / 2;
-      const knee = addSphere(group, 0.075, suit, side * 0.105, 0.54, 0.36, 1, 0.9, 1);
-      const calf = addCylinder(group, 0.06, 0.42, suit, side * 0.105, 0.33, 0.4);
-      calf.rotation.x = 0.1;
-      const shoe = addBox(group, 0.14, 0.08, 0.28, dark, side * 0.105, 0.1, 0.47);
-      shoe.rotation.x = -0.04;
-      addBox(group, 0.12, 0.02, 0.16, gold, side * 0.105, 0.145, 0.5);
-      knee.visible = true;
-    });
-
-    const chair = new THREE.Group();
-    chair.position.set(0, 0, -0.82);
-    group.add(chair);
-    const seat = addBox(chair, 0.56, 0.08, 0.5, officeMat(0x0a1422, { roughness: 0.72, metalness: 0.2 }), 0, 0.48, 0);
-    seat.rotation.x = -0.02;
-    const back = addBox(chair, 0.56, 0.76, 0.08, officeMat(0x0a1422, { roughness: 0.72, metalness: 0.2 }), 0, 0.84, -0.25);
-    back.rotation.x = -0.08;
-    addBox(chair, 0.5, 0.04, 0.06, gold, 0, 1.2, -0.27);
-    [-1, 1].forEach((side) => {
-      addBox(chair, 0.05, 0.05, 0.36, dark, side * 0.27, 0.68, -0.02);
-      addBox(chair, 0.04, 0.18, 0.04, dark, side * 0.27, 0.58, 0.12);
-    });
-    addCylinder(chair, 0.04, 0.42, dark, 0, 0.28, -0.02);
-    for (let i = 0; i < 5; i += 1) {
-      const a = (i / 5) * Math.PI * 2;
-      const leg = addBox(chair, 0.28, 0.035, 0.05, dark, Math.cos(a) * 0.16, 0.07, -0.02 + Math.sin(a) * 0.16);
-      leg.rotation.y = -a;
-      addSphere(chair, 0.035, dark, Math.cos(a) * 0.3, 0.04, -0.02 + Math.sin(a) * 0.3, 1, 0.7, 1);
+    const legs = [];
+    if (standing) {
+      [-1, 1].forEach((side, index) => {
+        const hip = new THREE.Group();
+        hip.position.set(side * 0.105, 0.58, 0);
+        group.add(hip);
+        addSphere(hip, 0.078, suit, 0, 0, 0, 1, 0.9, 1);
+        addCylinder(hip, 0.072, 0.4, suit, 0, -0.2, 0);
+        const knee = new THREE.Group();
+        knee.position.set(0, -0.4, 0);
+        hip.add(knee);
+        addCylinder(knee, 0.058, 0.16, suit, 0, -0.08, 0);
+        const shoe = addBox(knee, 0.145, 0.09, 0.28, dark, 0, -0.17, 0.05);
+        shoe.rotation.x = -0.04;
+        addBox(knee, 0.12, 0.02, 0.16, gold, 0, -0.125, 0.09);
+        legs.push({ hip, knee, side, index });
+      });
+    } else {
+      [-1, 1].forEach((side) => {
+        const thigh = addCylinder(group, 0.078, 0.38, suit, side * 0.105, 0.54, 0.16);
+        thigh.rotation.x = -Math.PI / 2;
+        const knee = addSphere(group, 0.075, suit, side * 0.105, 0.54, 0.36, 1, 0.9, 1);
+        const calf = addCylinder(group, 0.06, 0.42, suit, side * 0.105, 0.33, 0.4);
+        calf.rotation.x = 0.1;
+        const shoe = addBox(group, 0.14, 0.08, 0.28, dark, side * 0.105, 0.1, 0.47);
+        shoe.rotation.x = -0.04;
+        addBox(group, 0.12, 0.02, 0.16, gold, side * 0.105, 0.145, 0.5);
+        knee.visible = true;
+      });
     }
 
-    return { group, head: headGroup, torso, chest, arms, chair, profile, female };
+    let chair = null;
+    if (!standing) {
+      chair = new THREE.Group();
+      chair.position.set(0, 0, -0.82);
+      group.add(chair);
+      const seat = addBox(chair, 0.56, 0.08, 0.5, officeMat(0x0a1422, { roughness: 0.72, metalness: 0.2 }), 0, 0.48, 0);
+      seat.rotation.x = -0.02;
+      const back = addBox(chair, 0.56, 0.76, 0.08, officeMat(0x0a1422, { roughness: 0.72, metalness: 0.2 }), 0, 0.84, -0.25);
+      back.rotation.x = -0.08;
+      addBox(chair, 0.5, 0.04, 0.06, gold, 0, 1.2, -0.27);
+      [-1, 1].forEach((side) => {
+        addBox(chair, 0.05, 0.05, 0.36, dark, side * 0.27, 0.68, -0.02);
+        addBox(chair, 0.04, 0.18, 0.04, dark, side * 0.27, 0.58, 0.12);
+      });
+      addCylinder(chair, 0.04, 0.42, dark, 0, 0.28, -0.02);
+      for (let i = 0; i < 5; i += 1) {
+        const a = (i / 5) * Math.PI * 2;
+        const leg = addBox(chair, 0.28, 0.035, 0.05, dark, Math.cos(a) * 0.16, 0.07, -0.02 + Math.sin(a) * 0.16);
+        leg.rotation.y = -a;
+        addSphere(chair, 0.035, dark, Math.cos(a) * 0.3, 0.04, -0.02 + Math.sin(a) * 0.3, 1, 0.7, 1);
+      }
+    }
+
+    return { group, head: headGroup, torso, chest, arms, legs, chair, profile, female, standing };
   }
 
   function buildDesk(zone, employee, index) {
@@ -2471,8 +2630,9 @@
     const labelCtx = labelCanvas.getContext("2d");
     const labelTexture = new THREE.CanvasTexture(labelCanvas);
     labelTexture.encoding = THREE.sRGBEncoding;
-    labelTexture.anisotropy = 2;
+    sharpenOfficeTexture(labelTexture);
     const labelState = { canvas: labelCanvas, ctx: labelCtx, texture: labelTexture };
+    sharpenOfficeTexture(labelTexture);
     let statusSprite = null;
     if (labelCtx) {
       statusSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture, transparent: true, depthWrite: false }));
@@ -2705,7 +2865,7 @@
     });
     const texture = new THREE.CanvasTexture(canvas);
     texture.encoding = THREE.sRGBEncoding;
-    texture.anisotropy = 2;
+    sharpenOfficeTexture(texture);
     return texture;
   }
 
@@ -3004,16 +3164,22 @@
     scene.add(particles);
     office3d.core = { group: core, inner, innerGlow, rings, material: coreMaterial, particles };
 
-    scene.add(new THREE.AmbientLight(0x1b2d44, 0.55));
-    scene.add(new THREE.HemisphereLight(0x5b86b5, 0x0a1522, 1.25));
-    const key = new THREE.DirectionalLight(0xf2d98c, 1.65);
+    scene.add(new THREE.AmbientLight(0x263a55, 0.78));
+    scene.add(new THREE.HemisphereLight(0xa8c8ea, 0x0c1a2b, 1.55));
+    const key = new THREE.DirectionalLight(0xf2d98c, 1.85);
     key.position.set(8, 16, 12);
     scene.add(key);
     office3d.keyLight = key;
-    const rim = new THREE.DirectionalLight(0x5eead4, 0.85);
+    const rim = new THREE.DirectionalLight(0x5eead4, 0.98);
     rim.position.set(-12, 9, -10);
     scene.add(rim);
     office3d.fillLight = rim;
+    const studioFill = new THREE.DirectionalLight(0xffffff, 0.62);
+    studioFill.position.set(-9, 13, 14);
+    scene.add(studioFill);
+    const overhead = new THREE.PointLight(0xf7f2e6, 0.85, 46, 2);
+    overhead.position.set(0, 19, 4);
+    scene.add(overhead);
   }
 
   function disposeDesk(desk) {
@@ -3027,6 +3193,134 @@
       });
     });
     if (desk.group.parent) desk.group.parent.remove(desk.group);
+  }
+
+  function walkerLoopFor(zone, index) {
+    const angle = Math.atan2(zone.z, zone.x);
+    const managerZone = OFFICE_ZONE_MAP.get("executive");
+    const meetingZone = OFFICE_ZONE_MAP.get("meeting");
+    const managerAngle = managerZone ? Math.atan2(managerZone.z, managerZone.x) : angle;
+    const meetingAngle = meetingZone ? Math.atan2(meetingZone.z, meetingZone.x) : angle + 0.6;
+    const drift = (index % 5) * 0.05;
+    const at = (radius, a) => new THREE.Vector3(Math.cos(a) * radius, 0, Math.sin(a) * radius);
+    return [
+      at(8.4 + drift, angle),
+      at(6.6, angle + 0.24),
+      at(5.4, angle + 0.5),
+      at(6.1, managerAngle - 0.22),
+      at(8.2, managerAngle),
+      at(6.2, managerAngle + 0.28),
+      at(5.2, meetingAngle - 0.2),
+      at(6.4, meetingAngle + 0.1),
+      at(5.6, angle - 0.4),
+      at(6.9, angle - 0.16),
+    ];
+  }
+
+  function disposeWalker(walker) {
+    if (!walker?.group) return;
+    walker.group.traverse((node) => {
+      if (node.geometry && !node.geometry.userData.shared) node.geometry.dispose();
+      const materials = Array.isArray(node.material) ? node.material : node.material ? [node.material] : [];
+      materials.forEach((material) => {
+        if (material.map) material.map.dispose();
+        material.dispose();
+      });
+    });
+    if (walker.group.parent) walker.group.parent.remove(walker.group);
+  }
+
+  function buildWalkers() {
+    if (!office3d.ready || !office3d.walkerLayer) return;
+    office3d.walkers.forEach((walker) => disposeWalker(walker));
+    office3d.walkers.clear();
+    const roster = state.employees.length ? state.employees : FALLBACK_EMPLOYEES;
+    const employeeZones = OFFICE_ZONES.filter((zone) => zone.employeeId);
+    employeeZones.forEach((zone, index) => {
+      const employee = roster.find((item) => item.id === zone.employeeId) || agentMeta(zone.employeeId);
+      const avatar = buildAvatar(employee, officeProfile(employee), { standing: true });
+      const group = new THREE.Group();
+      group.add(avatar.group);
+      group.position.set(0, 0.06, 0);
+      group.userData.agentId = employee.id;
+      group.userData.isWalker = true;
+      group.visible = false;
+      const path = walkerLoopFor(zone, index);
+      group.position.x = path[0].x;
+      group.position.z = path[0].z;
+      office3d.walkerLayer.add(group);
+      office3d.pickables.push(group);
+      office3d.walkers.set(employee.id, {
+        id: employee.id,
+        employee,
+        group,
+        avatar,
+        path,
+        target: 1 % path.length,
+        speed: 1.25 + (index % 4) * 0.12,
+        phase: index * 0.9,
+        walkPhase: index * 1.7,
+        walking: false,
+      });
+    });
+  }
+
+  function updateWalkers(time, delta) {
+    office3d.walkers.forEach((walker) => {
+      const desk = office3d.desks.get(walker.id);
+      const raw = office3d.statuses.get(walker.id)
+        || normalizeOfficeStatus(state.liveEmployees.get(walker.id)?.raw_status || "IDLE");
+      const meta = officeStatusMeta(raw);
+      const walking = !meta.active && raw !== "OFFLINE" && raw !== "ERROR";
+      walker.walking = walking;
+      walker.group.visible = walking;
+      if (desk?.avatar?.group) {
+        desk.avatar.group.visible = true;
+        desk.avatar.group.children.forEach((child) => {
+          if (desk.avatar.chair && child === desk.avatar.chair) return;
+          child.visible = !walking;
+        });
+      }
+      if (!walking) return;
+
+      const path = walker.path;
+      const target = path[walker.target];
+      const position = walker.group.position;
+      const dx = target.x - position.x;
+      const dz = target.z - position.z;
+      const distance = Math.hypot(dx, dz);
+      const step = walker.speed * delta;
+      if (distance <= step) {
+        position.x = target.x;
+        position.z = target.z;
+        walker.target = (walker.target + 1) % path.length;
+      } else {
+        position.x += (dx / distance) * step;
+        position.z += (dz / distance) * step;
+      }
+
+      const desiredYaw = Math.atan2(dx, dz);
+      let deltaYaw = desiredYaw - walker.group.rotation.y;
+      deltaYaw = Math.atan2(Math.sin(deltaYaw), Math.cos(deltaYaw));
+      walker.group.rotation.y += deltaYaw * Math.min(1, delta * 6);
+
+      walker.walkPhase += delta * walker.speed * 4.2;
+      const swing = Math.sin(walker.walkPhase);
+      walker.avatar.legs.forEach((leg, legIndex) => {
+        const legSwing = legIndex === 0 ? swing : -swing;
+        leg.hip.rotation.x = legSwing * 0.48;
+        leg.knee.rotation.x = Math.max(0, -legSwing) * 0.55;
+      });
+      walker.avatar.arms.forEach((arm, armIndex) => {
+        const armSwing = armIndex === 0 ? -swing : swing;
+        arm.shoulder.rotation.x = armSwing * 0.38;
+        arm.shoulder.rotation.z = arm.side * 0.06;
+        arm.elbow.rotation.x = -0.22;
+      });
+      walker.avatar.head.rotation.y = Math.sin(time * 0.7 + walker.phase) * 0.14;
+      walker.avatar.torso.scale.y = 1 + Math.sin(time * 2.4 + walker.phase) * 0.006;
+      walker.avatar.chest.scale.y = 0.62 + Math.sin(time * 2.4 + walker.phase) * 0.006;
+    });
   }
 
   function buildOfficeDesks() {
@@ -3048,6 +3342,7 @@
       desk.status = raw;
       updateDeskLabel(desk);
     });
+    buildWalkers();
   }
 
   function buildRooms() {
@@ -3109,6 +3404,12 @@
       office3d.renderer.domElement.clientHeight || 460,
       false,
     );
+    office3d.renderer.toneMappingExposure = quality.fog ? 1.32 : 1.18;
+    if (office3d.scene) {
+      office3d.scene.fog = quality.fog ? new THREE.Fog(0x02060d, 38, 82) : null;
+    }
+    const container = $("#office3dContainer");
+    if (container) container.classList.toggle("is-hq", office3d.quality === "high");
     office3d.rooms.forEach((room) => {
       if (room.userData.detail) room.userData.detail.visible = true;
     });
@@ -3154,7 +3455,6 @@
     if (!joystick) return;
     const touch = window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
     joystick.hidden = !touch;
-    if (!touch) return;
     const knob = joystick.querySelector(".office3d-joystick-knob");
     const radius = 32;
     const reset = () => {
@@ -3194,22 +3494,225 @@
     });
   }
 
+  function updateTeleportActive(zoneId) {
+    const bar = $("#office3dTeleportBar");
+    if (!bar) return;
+    bar.querySelectorAll("button").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.officeZone === zoneId);
+    });
+  }
+
+  function updateRoomUi(zone) {
+    const overlay = $("#office3dOverlay");
+    if (overlay) {
+      overlay.classList.toggle("office3d-overlay-room", Boolean(zone));
+      overlay.textContent = zone
+        ? `گشت‌وگذار آزاد در ${zone.label} · با انگشت بچرخانید · جوی‌استیک برای حرکت · برای گفتگو روی کارمند بزنید`
+        : "اتاق را از نوار بالا انتخاب کنید و «ورود به اتاق و گشت‌وگذار آزاد» را بزنید · روی هر کارمند بزنید تا گفتگوی مستقیم باز شود";
+    }
+    const hud = $("#office3dRoomHud");
+    if (hud) hud.hidden = !zone;
+    const name = $("#office3dRoomName");
+    if (name && zone) name.textContent = zone.label;
+    const enter = $("#office3dEnterRoom");
+    if (enter) enter.hidden = Boolean(zone);
+    const exit = $("#office3dRoomExit");
+    if (exit) exit.hidden = !zone;
+    const joystick = $("#office3dJoystick");
+    if (joystick) {
+      const touch = window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
+      joystick.hidden = !(touch || zone);
+    }
+  }
+
+  async function enterCinemaMode({ record = true } = {}) {
+    const container = $("#office3dContainer");
+    if (!container) return;
+    container.classList.add("is-cinema");
+    try {
+      if (!document.fullscreenElement && container.requestFullscreen) {
+        await container.requestFullscreen();
+      }
+    } catch {
+      /* CSS fullscreen still gives a full-view experience */
+    }
+    resizeOffice3D();
+    if (record) pushNav({ fullscreen: true });
+  }
+
+  async function exitCinemaMode({ record = true } = {}) {
+    const container = $("#office3dContainer");
+    const wasCinema = Boolean(document.fullscreenElement || container?.classList.contains("is-cinema"));
+    if (container) container.classList.remove("is-cinema");
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+    } catch {
+      /* already out */
+    }
+    resizeOffice3D();
+    if (record && wasCinema) {
+      if (window.history.state?.fullscreen) window.history.back();
+      else syncNav({ fullscreen: false });
+    }
+  }
+
+  function enterRoom(zoneId, { record = true } = {}) {
+    const zone = OFFICE_ZONE_MAP.get(zoneId);
+    if (!zone) return;
+    if (office3d.failed || office3d.mode !== "3d") {
+      toast("اتاق سه‌بعدی در دسترس نیست؛ نمای جایگزین فعال است.", "error");
+      return;
+    }
+    if (!office3d.ready) {
+      openOffice3D();
+      if (!office3d.ready) {
+        toast("راه‌اندازی نمای سه‌بعدی ممکن نشد.", "error");
+        return;
+      }
+    }
+    const room = office3d.rooms.get(zone.id);
+    if (!room) return;
+    const mode = office3d.roomMode;
+    if (mode.active && mode.zoneId === zone.id && !mode.tween) {
+      if (record) syncNav({ room: zone.id });
+      return;
+    }
+    const wasActive = mode.active;
+    room.updateMatrixWorld(true);
+    mode.active = true;
+    mode.zoneId = zone.id;
+    mode.tween = null;
+    office3d.activeZone = zone.id;
+    const container = $("#office3dContainer");
+    if (container) container.classList.add("is-room");
+    if (office3d.controls) {
+      office3d.controls.enabled = false;
+      office3d.controls.autoRotate = false;
+    }
+    const spawnDef = ROOM_SPAWNS[zone.id] || ROOM_SPAWNS.entrance;
+    const spawn = room.localToWorld(new THREE.Vector3(...spawnDef.pos));
+    const look = room.localToWorld(new THREE.Vector3(...spawnDef.look));
+    const forward = new THREE.Vector3();
+    office3d.camera.getWorldDirection(forward);
+    mode.tween = {
+      fromPos: office3d.camera.position.clone(),
+      toPos: spawn,
+      fromLook: office3d.camera.position.clone().add(forward.multiplyScalar(6)),
+      toLook: look,
+      t: 0,
+      duration: wasActive ? 0.72 : 1.05,
+    };
+    updateRoomUi(zone);
+    updateTeleportActive(zone.id);
+    office3d.visible = true;
+    resumeOffice3D();
+    if (record) pushNav({ room: zone.id });
+  }
+
+  function exitRoom({ record = true } = {}) {
+    const mode = office3d.roomMode;
+    if (!mode?.active) {
+      if (record && window.history.state?.room) window.history.back();
+      return;
+    }
+    mode.active = false;
+    mode.zoneId = "";
+    mode.tween = null;
+    mode.yaw = 0;
+    mode.pitch = 0;
+    office3d.roomLook = null;
+    const container = $("#office3dContainer");
+    if (container) container.classList.remove("is-room");
+    if (office3d.controls) {
+      office3d.controls.enabled = true;
+      office3d.controls.autoRotate = false;
+    }
+    if (office3d.camera && office3d.controls && window.THREE) {
+      office3d.tween = {
+        fromPos: office3d.camera.position.clone(),
+        toPos: new THREE.Vector3(0, 15, 24),
+        fromTarget: office3d.controls.target.clone(),
+        toTarget: new THREE.Vector3(0, 1.6, 0),
+        t: 0,
+        duration: 0.95,
+      };
+    }
+    updateRoomUi(null);
+    if (record) {
+      if (window.history.state?.room) window.history.back();
+      else syncNav({ room: "" });
+    }
+  }
+
+  function clampRoomCamera(nextPosition) {
+    const mode = office3d.roomMode;
+    const room = office3d.rooms.get(mode.zoneId);
+    if (!room) return;
+    const local = room.worldToLocal(nextPosition.clone());
+    local.x = Math.max(-2.45, Math.min(2.45, local.x));
+    local.z = Math.max(-2.08, Math.min(2.26, local.z));
+    const deskMinX = -1.3;
+    const deskMaxX = 1.3;
+    const deskMinZ = -1.18;
+    const deskMaxZ = 1.12;
+    if (local.x > deskMinX && local.x < deskMaxX && local.z > deskMinZ && local.z < deskMaxZ) {
+      const previous = room.worldToLocal(office3d.camera.position.clone());
+      if (previous.z >= deskMaxZ) local.z = deskMaxZ;
+      else if (previous.z <= deskMinZ) local.z = deskMinZ;
+      else if (previous.x >= deskMaxX) local.x = deskMaxX;
+      else if (previous.x <= deskMinX) local.x = deskMinX;
+      else {
+        local.x = previous.x;
+        local.z = previous.z;
+      }
+    }
+    local.y = 1.62;
+    office3d.camera.position.copy(room.localToWorld(local));
+  }
+
   function bindOfficeUi() {
     if (office3d.uiBound) return;
     office3d.uiBound = true;
-    $("#office3dReception")?.addEventListener("click", () => teleportToZone("reception"));
+    $("#office3dReception")?.addEventListener("click", () => {
+      if (office3d.roomMode.active) {
+        exitRoom();
+        return;
+      }
+      teleportToZone("reception");
+    });
     $("#office3dFullscreen")?.addEventListener("click", async () => {
       const container = $("#office3dContainer");
-      try {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        else if (container?.requestFullscreen) await container.requestFullscreen();
-      } catch {
-        toast("تمام‌صفحه در این مرورگر ممکن نشد.", "error");
+      if (document.fullscreenElement || container?.classList.contains("is-cinema")) {
+        await exitCinemaMode();
+      } else {
+        await enterCinemaMode();
       }
+    });
+    $("#office3dEnterRoom")?.addEventListener("click", () => {
+      const zoneId = office3d.activeZone || "executive";
+      enterRoom(zoneId);
+    });
+    $("#office3dRoomExit")?.addEventListener("click", () => {
+      if (window.history.state?.room) window.history.back();
+      else exitRoom();
+    });
+    $("#office3dRoomExitHud")?.addEventListener("click", () => {
+      if (window.history.state?.room) window.history.back();
+      else exitRoom();
     });
     $("#office3dModeToggle")?.addEventListener("click", () => setView("chat"));
     $("#office3dQuality")?.addEventListener("change", (event) => applyQuality(event.target.value));
-    document.addEventListener("fullscreenchange", () => resizeOffice3D());
+    document.addEventListener("fullscreenchange", () => {
+      resizeOffice3D();
+      const container = $("#office3dContainer");
+      if (document.fullscreenElement) {
+        container?.classList.add("is-cinema");
+      } else if (container?.classList.contains("is-cinema") && !state.navApplying) {
+        container.classList.remove("is-cinema");
+        if (window.history.state?.fullscreen) window.history.back();
+        else syncNav({ fullscreen: false });
+      }
+    });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         pauseOffice3D();
@@ -3224,7 +3727,11 @@
     if (bar) {
       bar.innerHTML = OFFICE_ZONES.map((zone) => `<button type="button" data-office-zone="${zone.id}">${escapeHtml(zone.label)}</button>`).join("");
       bar.querySelectorAll("button").forEach((button) => {
-        button.addEventListener("click", () => teleportToZone(button.dataset.officeZone));
+        button.addEventListener("click", () => {
+          const zoneId = button.dataset.officeZone;
+          if (office3d.roomMode.active) enterRoom(zoneId);
+          else teleportToZone(zoneId);
+        });
       });
     }
   }
@@ -3251,14 +3758,18 @@
     let renderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: false,
+        antialias: true,
         alpha: false,
         powerPreference: "high-performance",
         stencil: false,
+        precision: "highp",
       });
     } catch (error) {
       failOffice3D("ساخت WebGL ناموفق بود؛ نمای دو‌بعدی جایگزین فعال شد.");
       return;
+    }
+    if (renderer.capabilities?.getMaxAnisotropy) {
+      office3d.maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
     }
     renderer.setPixelRatio(QUALITY_PRESETS[office3d.quality].pixelRatio);
     renderer.setSize(width, height, false);
@@ -3287,6 +3798,8 @@
     office3d.clock = new THREE.Clock();
     office3d.roomLayer = new THREE.Group();
     scene.add(office3d.roomLayer);
+    office3d.walkerLayer = new THREE.Group();
+    scene.add(office3d.walkerLayer);
     office3d.ready = true;
 
     if (window.THREE.OrbitControls) {
@@ -3326,21 +3839,41 @@
       office3d.pointerStart = { x: event.clientX, y: event.clientY, t: Date.now() };
       if (office3d.controls?.autoRotate !== undefined) office3d.controls.autoRotate = false;
       if (office3d.tween) office3d.tween = null;
+      if (office3d.roomMode.active) {
+        office3d.roomLook = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY };
+        try { dom.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+      }
     });
     dom.addEventListener("pointerup", (event) => {
       const start = office3d.pointerStart;
       office3d.pointerStart = null;
+      office3d.roomLook = null;
       if (!start) return;
       const moved = Math.hypot(event.clientX - start.x, event.clientY - start.y);
       if (moved > 14 || Date.now() - start.t > 900) return;
       const agentId = pickOfficeAgent(event.clientX, event.clientY);
       if (agentId) openEmployeeModal(agentId);
     });
+    dom.addEventListener("pointercancel", () => {
+      office3d.pointerStart = null;
+      office3d.roomLook = null;
+    });
     dom.addEventListener("pointerleave", () => {
       office3d.pointerStart = null;
+      office3d.roomLook = null;
       dom.style.cursor = "";
     });
     dom.addEventListener("pointermove", (event) => {
+      if (office3d.roomMode.active && office3d.roomLook && office3d.roomLook.pointerId === event.pointerId) {
+        const look = office3d.roomLook;
+        const dx = event.clientX - look.lastX;
+        const dy = event.clientY - look.lastY;
+        look.lastX = event.clientX;
+        look.lastY = event.clientY;
+        office3d.roomMode.yaw -= dx * 0.0042;
+        office3d.roomMode.pitch = Math.max(-1.15, Math.min(1.05, office3d.roomMode.pitch - dy * 0.0034));
+        return;
+      }
       if (event.pointerType === "touch") return;
       if (office3d.hoverPending) return;
       office3d.hoverPending = window.requestAnimationFrame(() => {
@@ -3464,7 +3997,21 @@
     const delta = Math.min(0.12, Math.max(0.001, (timestamp - previous) / 1000));
     office3d.prevFrameAt = timestamp;
 
-    if (office3d.tween) {
+    const roomMode = office3d.roomMode;
+    if (roomMode.active && roomMode.tween) {
+      const tween = roomMode.tween;
+      tween.t = Math.min(1, tween.t + delta / tween.duration);
+      const eased = tween.t < 0.5 ? 2 * tween.t * tween.t : 1 - Math.pow(-2 * tween.t + 2, 2) / 2;
+      office3d.camera.position.lerpVectors(tween.fromPos, tween.toPos, eased);
+      const lookAt = new THREE.Vector3().lerpVectors(tween.fromLook, tween.toLook, eased);
+      office3d.camera.lookAt(lookAt);
+      if (tween.t >= 1) {
+        office3d.camera.rotation.order = "YXZ";
+        roomMode.yaw = office3d.camera.rotation.y;
+        roomMode.pitch = office3d.camera.rotation.x;
+        roomMode.tween = null;
+      }
+    } else if (office3d.tween) {
       const tween = office3d.tween;
       tween.t = Math.min(1, tween.t + delta / tween.duration);
       const eased = tween.t < 0.5 ? 2 * tween.t * tween.t : 1 - Math.pow(-2 * tween.t + 2, 2) / 2;
@@ -3473,26 +4020,39 @@
       if (tween.t >= 1) office3d.tween = null;
     }
 
-    if (office3d.joystick.active && (office3d.joystick.dx || office3d.joystick.dy)) {
-      const forward = new THREE.Vector3();
-      office3d.camera.getWorldDirection(forward);
-      forward.y = 0;
-      forward.normalize();
-      const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-      const speed = 6.2 * delta;
-      const move = forward.multiplyScalar(-office3d.joystick.dy * speed).add(right.multiplyScalar(office3d.joystick.dx * speed));
-      office3d.camera.position.add(move);
-      if (office3d.controls) {
-        office3d.controls.target.add(move);
-        const target = office3d.controls.target;
-        const distance = Math.hypot(target.x, target.z);
-        if (distance > 18) {
-          const scale = 18 / distance;
-          const correction = new THREE.Vector3(target.x * (scale - 1), 0, target.z * (scale - 1));
-          office3d.controls.target.add(correction);
-          office3d.camera.position.add(correction);
+    if (office3d.joystick.active && (office3d.joystick.dx || office3d.joystick.dy) && !roomMode.tween) {
+      if (roomMode.active) {
+        const forward = new THREE.Vector3(-Math.sin(roomMode.yaw), 0, -Math.cos(roomMode.yaw));
+        const right = new THREE.Vector3(Math.cos(roomMode.yaw), 0, -Math.sin(roomMode.yaw));
+        const speed = 3.4 * delta;
+        const move = forward.multiplyScalar(-office3d.joystick.dy * speed).add(right.multiplyScalar(office3d.joystick.dx * speed));
+        clampRoomCamera(office3d.camera.position.clone().add(move));
+      } else {
+        const forward = new THREE.Vector3();
+        office3d.camera.getWorldDirection(forward);
+        forward.y = 0;
+        forward.normalize();
+        const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+        const speed = 6.2 * delta;
+        const move = forward.multiplyScalar(-office3d.joystick.dy * speed).add(right.multiplyScalar(office3d.joystick.dx * speed));
+        office3d.camera.position.add(move);
+        if (office3d.controls) {
+          office3d.controls.target.add(move);
+          const target = office3d.controls.target;
+          const distance = Math.hypot(target.x, target.z);
+          if (distance > 18) {
+            const scale = 18 / distance;
+            const correction = new THREE.Vector3(target.x * (scale - 1), 0, target.z * (scale - 1));
+            office3d.controls.target.add(correction);
+            office3d.camera.position.add(correction);
+          }
         }
       }
+    }
+
+    if (roomMode.active && !roomMode.tween) {
+      office3d.camera.rotation.order = "YXZ";
+      office3d.camera.rotation.set(roomMode.pitch, roomMode.yaw, 0);
     }
 
     const quality = QUALITY_PRESETS[office3d.quality] || QUALITY_PRESETS.balanced;
@@ -3517,6 +4077,8 @@
       animateDesk(desk, time, delta);
     });
 
+    updateWalkers(time, delta);
+
     if (office3d.core) {
       const { group, inner, innerGlow, rings, material, particles } = office3d.core;
       inner.rotation.y = time * 0.38;
@@ -3532,7 +4094,7 @@
       if (particles) particles.rotation.y = time * 0.025;
     }
 
-    if (office3d.controls) office3d.controls.update();
+    if (office3d.controls && !office3d.roomMode.active) office3d.controls.update();
     office3d.renderer.render(office3d.scene, office3d.camera);
 
     office3d.fpsFrames += 1;
@@ -3666,15 +4228,290 @@
     startOfficeSync();
   }
 
-  // ------------------------------ employee report modal ------------------------------
+  // ------------------------------ employee direct chat modal ------------------------------
 
-  function closeEmployeeModal() {
-    if (!els.employeeModal) return;
-    els.employeeModal.hidden = true;
-    document.body.style.overflow = "";
+  function employeePortraitSvg(agentId) {
+    const profile = AVATAR_PROFILES[agentId] || AVATAR_PROFILES.manager;
+    const female = profile.gender === "female";
+    const hair = profile.hair || "#1b1b1b";
+    const skin = profile.skin || "#c98f6a";
+    const suit = profile.suit || "#0a1525";
+    const shirt = profile.shirt || "#f7f2e6";
+    const accent = profile.accent || "#d9b45b";
+    const longHair = ["long", "bob", "ponytail"].includes(profile.hairStyle);
+    const backHair = longHair
+      ? `<path d="M82 62 q-8 54 2 86 q10 14 26 12 q-10 -40 -4 -96z" fill="${hair}"/><path d="M138 62 q8 54 -2 86 q-10 14 -26 12 q10 -40 4 -96z" fill="${hair}"/>`
+      : "";
+    const bun = profile.hairStyle === "bun" ? `<circle cx="110" cy="42" r="15" fill="${hair}"/>` : "";
+    const ponytail = profile.hairStyle === "ponytail" ? `<path d="M136 62 q30 18 24 56 q-4 24 -20 28 q12 -34 -10 -74z" fill="${hair}"/>` : "";
+    const curly = profile.hairStyle === "curly"
+      ? `<g fill="${hair}"><circle cx="90" cy="60" r="13"/><circle cx="110" cy="50" r="15"/><circle cx="130" cy="60" r="13"/><circle cx="96" cy="76" r="10"/><circle cx="124" cy="76" r="10"/></g>`
+      : "";
+    const fringe = profile.hairStyle === "curly" ? "" : `<path d="M86 64 q2 -36 24 -36 q24 0 26 38 q-10 -16 -26 -14 q-16 2 -24 12z" fill="${hair}"/>`;
+    const glasses = profile.glasses
+      ? `<g fill="none" stroke="${accent}" stroke-width="2.6"><circle cx="99" cy="104" r="9"/><circle cx="121" cy="104" r="9"/><path d="M108 104h4"/></g>`
+      : "";
+    const tie = !female
+      ? `<path d="M110 156 l6 9 -6 30 -6 -30z" fill="${accent}"/><path d="M104 151 h12 l-6 8z" fill="#f2d98c"/>`
+      : "";
+    const hoodie = profile.hoodie
+      ? `<path d="M88 150 q22 14 44 0 q-4 12 -22 12 q-18 0 -22 -12z" fill="${suit}"/>`
+      : "";
+    const earrings = female
+      ? `<circle cx="83" cy="116" r="2.8" fill="#f2d98c"/><circle cx="137" cy="116" r="2.8" fill="#f2d98c"/>`
+      : "";
+    return `<svg viewBox="0 0 220 360" role="img" aria-label="${escapeAttr(agentId)}">
+      <defs>
+        <radialGradient id="portrait-bg-${escapeAttr(agentId)}" cx="50%" cy="16%" r="82%">
+          <stop offset="0%" stop-color="${accent}" stop-opacity="0.28"/>
+          <stop offset="55%" stop-color="#071426" stop-opacity="0.62"/>
+          <stop offset="100%" stop-color="#020610"/>
+        </radialGradient>
+        <linearGradient id="portrait-coat-${escapeAttr(agentId)}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${suit}" stop-opacity="0.98"/>
+          <stop offset="100%" stop-color="#03070f" stop-opacity="0.98"/>
+        </linearGradient>
+      </defs>
+      <rect width="220" height="360" fill="url(#portrait-bg-${escapeAttr(agentId)})"/>
+      <circle cx="110" cy="208" r="104" fill="${accent}" opacity="0.05"/>
+      <ellipse cx="110" cy="336" rx="60" ry="10" fill="#000" opacity="0.45"/>
+      <rect x="93" y="262" width="15" height="62" rx="7" fill="${suit}"/>
+      <rect x="112" y="262" width="15" height="62" rx="7" fill="${suit}"/>
+      <rect x="88" y="318" width="24" height="13" rx="5" fill="#040a14"/>
+      <rect x="108" y="318" width="24" height="13" rx="5" fill="#040a14"/>
+      <path d="M87 152 q23 -14 46 0 l7 106 q-30 12 -60 0z" fill="url(#portrait-coat-${escapeAttr(agentId)})" stroke="${accent}" stroke-opacity="0.16"/>
+      <path d="M101 143 h18 l5 60 h-28z" fill="${shirt}" opacity="0.92"/>
+      ${tie}
+      ${hoodie}
+      <path d="M87 154 l-9 4 5 -12z" fill="${accent}" opacity="0.75"/>
+      <path d="M133 154 l9 4 -5 -12z" fill="${accent}" opacity="0.75"/>
+      <rect x="67" y="158" width="17" height="88" rx="8.5" fill="${suit}" stroke="${accent}" stroke-opacity="0.12"/>
+      <rect x="136" y="158" width="17" height="88" rx="8.5" fill="${suit}" stroke="${accent}" stroke-opacity="0.12"/>
+      <circle cx="75.5" cy="250" r="8.5" fill="${skin}"/>
+      <circle cx="144.5" cy="250" r="8.5" fill="${skin}"/>
+      <rect x="102" y="126" width="16" height="18" rx="6" fill="${skin}"/>
+      ${backHair}
+      ${ponytail}
+      <ellipse cx="110" cy="96" rx="27" ry="31" fill="${skin}"/>
+      <ellipse cx="110" cy="108" rx="20" ry="18" fill="${skin}"/>
+      <circle cx="83" cy="98" r="5" fill="${skin}"/>
+      <circle cx="137" cy="98" r="5" fill="${skin}"/>
+      ${bun}
+      ${curly}
+      ${fringe}
+      <ellipse cx="100" cy="98" rx="2.6" ry="3.2" fill="#141c26"/>
+      <ellipse cx="120" cy="98" rx="2.6" ry="3.2" fill="#141c26"/>
+      <path d="M94 90 q6 -4 12 -1" stroke="${hair}" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+      <path d="M114 89 q6 -3 12 1" stroke="${hair}" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+      <path d="M110 100 l0 8 q-3 2 -5 1" stroke="#a06a4d" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+      <path d="M104 114 q6 4 12 0" stroke="#8d4a46" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+      ${glasses}
+      ${earrings}
+      <path d="M92 262 l36 0" stroke="${accent}" stroke-width="1.2" opacity="0.4"/>
+    </svg>`;
   }
 
-  async function openEmployeeModal(agentId) {
+  function employeeChatMessageHtml(employee, message) {
+    const mine = message.role === "user";
+    const content = mine
+      ? escapeHtml(message.content || "").replace(/\n/g, "<br>")
+      : `<div class="markdown">${renderMarkdown(message.content || "")}</div>`;
+    const actions = mine ? "" : `<div class="employee-chat-actions"><button type="button" data-speak="${escapeAttr(message.content || "")}">شنیدن</button><button type="button" data-copy="${escapeAttr(message.content || "")}">کپی</button></div>`;
+    return `<article class="employee-chat-bubble ${mine ? "is-user" : "is-employee"}">
+      <div class="employee-chat-meta"><strong>${mine ? "شما" : escapeHtml(employee.name)}</strong><span>${fmtMessageTime(message.created_at)}</span></div>
+      <div class="employee-chat-text">${content}</div>
+      ${actions}
+    </article>`;
+  }
+
+  function renderEmployeeChat(messages, employee) {
+    const stream = $("#employeeChatStream");
+    if (!stream) return;
+    if (!messages?.length) {
+      stream.innerHTML = `<div class="employee-chat-empty">
+        <strong>گفتگوی مستقیم با ${escapeHtml(shortEmployeeName(employee.name))}</strong>
+        همین‌جا می‌توانی وضعیت کارها را بپرسی، گزارش بخواهی یا دستور تازه بدهی. پاسخ از حافظهٔ مستقل همین کارمند می‌آید.
+        <div class="employee-chat-suggestions">
+          <button type="button" data-employee-suggest="وضعیت کارهای امروزت چیست؟">وضعیت کارها</button>
+          <button type="button" data-employee-suggest="آخرین گزارش کارت را خلاصه کن.">آخرین گزارش</button>
+          <button type="button" data-employee-suggest="برای کار بعدی چه پیشنهادی داری؟">پیشنهاد بعدی</button>
+        </div>
+      </div>`;
+      return;
+    }
+    stream.innerHTML = messages.map((message) => employeeChatMessageHtml(employee, message)).join("");
+    stream.scrollTop = stream.scrollHeight;
+  }
+
+  function appendEmployeeChatMessage(employee, message) {
+    const stream = $("#employeeChatStream");
+    if (!stream) return "";
+    const empty = stream.querySelector(".employee-chat-empty");
+    if (empty) empty.remove();
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML = employeeChatMessageHtml(employee, message);
+    const node = wrapper.firstElementChild;
+    if (!node) return "";
+    const id = uid("empbubble");
+    node.dataset.bubbleId = id;
+    stream.appendChild(node);
+    stream.scrollTop = stream.scrollHeight;
+    return id;
+  }
+
+  function appendEmployeeTyping() {
+    const stream = $("#employeeChatStream");
+    if (!stream) return "";
+    const node = document.createElement("article");
+    node.className = "employee-chat-bubble is-employee employee-chat-typing";
+    const id = uid("emptyping");
+    node.dataset.bubbleId = id;
+    node.innerHTML = typingHtml();
+    stream.appendChild(node);
+    stream.scrollTop = stream.scrollHeight;
+    return id;
+  }
+
+  function removeEmployeeBubble(id) {
+    if (!id) return;
+    $("#employeeChatStream")?.querySelector(`[data-bubble-id="${id}"]`)?.remove();
+  }
+
+  async function loadEmployeeChat(agentId) {
+    loadEmployeeReports(agentId);
+    try {
+      const data = await api(`/api/employees/${agentId}/chat`, { timeout: 20000 });
+      if (state.employeeChat.agentId !== agentId) return;
+      state.employeeChat.conversationId = data.conversation?.id || "";
+      state.employeeChat.messages = data.messages || [];
+      const employee = agentMeta(agentId);
+      renderEmployeeChat(state.employeeChat.messages, employee);
+      const status = $("#employeeChatStatus");
+      if (status) {
+        status.textContent = state.employeeChat.messages.length
+          ? `${toFa(state.employeeChat.messages.length)} پیام در حافظهٔ مستقل ${shortEmployeeName(employee.name)}`
+          : "";
+      }
+    } catch (error) {
+      const stream = $("#employeeChatStream");
+      if (stream) {
+        stream.innerHTML = `<div class="employee-chat-empty"><strong>تاریخچه در دسترس نیست</strong>${escapeHtml(error.message || "خواندن گفتگو ممکن نشد.")}</div>`;
+      }
+    }
+  }
+
+  async function sendEmployeeChat(agentId, mode) {
+    const chat = state.employeeChat;
+    if (chat.busy || chat.agentId !== agentId) return;
+    const input = $("#employeeChatInput");
+    const status = $("#employeeChatStatus");
+    const form = $("#employeeChatForm");
+    const sendBtn = form?.querySelector(".composer-send");
+    const content = String(input?.value || "").trim();
+    if (!content) {
+      input?.focus();
+      return;
+    }
+    const employee = agentMeta(agentId);
+    chat.busy = true;
+    if (sendBtn) sendBtn.disabled = true;
+    if (input) input.value = "";
+    if (status) status.textContent = mode === "task" ? "در حال ثبت دستور کاری…" : "در حال نوشتن پاسخ…";
+    appendEmployeeChatMessage(employee, { role: "user", content, created_at: new Date().toISOString() });
+    const pendingId = appendEmployeeTyping();
+    try {
+      const data = await api(`/api/employees/${agentId}/chat`, {
+        method: "POST",
+        body: { content, mode: mode === "task" ? "task" : "instant" },
+        timeout: 60000,
+      });
+      removeEmployeeBubble(pendingId);
+      if (data.reply?.content) {
+        appendEmployeeChatMessage(employee, data.reply);
+        chat.messages.push(data.reply);
+      }
+      if (status) {
+        status.textContent = mode === "task"
+          ? (data.task_id ? "دستور در صف اجرا ثبت شد؛ گزارش در دفتر زنده می‌رسد." : "دستور ثبت شد.")
+          : (data.provider ? `پاسخ زنده از ${shortEmployeeName(employee.name)}` : "پاسخ رسید.");
+      }
+      if (mode === "task") {
+        toast("دستور کاری ثبت شد و کارگر ابری آن را اجرا می‌کند.", "success", 5000);
+        loadHistory();
+      }
+    } catch (error) {
+      removeEmployeeBubble(pendingId);
+      appendEmployeeChatMessage(employee, {
+        role: "assistant",
+        content: `پاسخی دریافت نشد: ${error.message || "اتصال به سرویس هوش مصنوعی برقرار نشد."}`,
+        created_at: new Date().toISOString(),
+      });
+      if (status) status.textContent = error.message || "ارسال پیام ممکن نشد.";
+      toast(error.message || "ارسال پیام ممکن نشد.", "error");
+    } finally {
+      chat.busy = false;
+      if (sendBtn) sendBtn.disabled = false;
+      input?.focus();
+    }
+  }
+
+  function bindEmployeeChat(agentId) {
+    const form = $("#employeeChatForm");
+    const input = $("#employeeChatInput");
+    const status = $("#employeeChatStatus");
+    form?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      sendEmployeeChat(agentId, state.employeeChat.mode);
+    });
+    input?.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        event.preventDefault();
+        form?.requestSubmit();
+      }
+    });
+    $("#employeeChatModes")?.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-employee-mode]");
+      if (!button) return;
+      const mode = button.dataset.employeeMode === "task" ? "task" : "chat";
+      state.employeeChat.mode = mode;
+      $$("[data-employee-mode]", $("#employeeChatModes")).forEach((item) => {
+        item.classList.toggle("is-active", item.dataset.employeeMode === mode);
+      });
+      const hint = $("#employeeChatHint");
+      if (hint) {
+        hint.textContent = mode === "task"
+          ? "دستور به کارگر ابری سپرده می‌شود"
+          : "پاسخ مستقیم و زنده از خود کارمند";
+      }
+      input?.focus();
+    });
+    $("#employeeChatVoice")?.addEventListener("click", () => {
+      startVoice({
+        input,
+        form,
+        status,
+        button: $("#employeeChatVoice"),
+        label: "پیام صوتی مستقیم",
+        autoSend: true,
+        scope: "employee",
+      });
+    });
+  }
+
+  function closeEmployeeModal({ record = true } = {}) {
+    if (!els.employeeModal) return;
+    const hadModal = Boolean(state.employeeChatId);
+    els.employeeModal.hidden = true;
+    document.body.style.overflow = "";
+    state.employeeChatId = "";
+    state.employeeChat = { agentId: "", conversationId: "", mode: "chat", busy: false, messages: [] };
+    if (record && hadModal) {
+      if (window.history.state?.modal) window.history.back();
+      else syncNav({ modal: "" });
+    }
+  }
+
+  async function openEmployeeModal(agentId, { record = true } = {}) {
     const employee = agentMeta(agentId);
     const stats = employeeStatsMap().get(agentId) || {
       steps: 0,
@@ -3684,6 +4521,7 @@
       duration_ms: 0,
     };
     const live = state.liveEmployees.get(agentId) || { status: "idle", activity: "", progress: 0 };
+    const liveInfo = EMPLOYEE_STATUS[live.status] || EMPLOYEE_STATUS.idle;
     const progress = employeeProgress(employee, stats);
     const toolList = (employee.tools || []).length
       ? employee.tools.map((tool) => `<li><span>${escapeHtml(toolLabel(tool))}</span><code>${escapeHtml(tool)}</code></li>`).join("")
@@ -3692,46 +4530,77 @@
       ? employee.skills.map((skill) => `<span class="schedule-chip">${escapeHtml(skill)}</span>`).join("")
       : '<span class="muted small">مهارتی ثبت نشده است.</span>';
 
+    state.employeeChatId = agentId;
+    state.employeeChat = { agentId, conversationId: "", mode: "chat", busy: false, messages: [] };
     els.employeeModalBody.innerHTML = `
       <div class="employee-modal-head" style="--accent:${escapeAttr(employee.accent || "#d9b45b")}">
         <span class="employee-avatar employee-modal-avatar">${agentBadge(agentId)}</span>
         <div>
-          <span class="eyebrow">پروندهٔ کارمند</span>
+          <span class="eyebrow">گفتگوی مستقیم · ${escapeHtml(employee.department || "دفتر")}</span>
           <h2>${escapeHtml(employee.name)}</h2>
           <p class="muted small">${escapeHtml(employee.role || "")}</p>
         </div>
+        <span style="margin-inline-start:auto">${statusPill(live.status, EMPLOYEE_STATUS)}</span>
       </div>
-      <div class="employee-modal-status">
-        ${statusPill(live.status, EMPLOYEE_STATUS)}
-        <span class="muted small">${escapeHtml(live.activity || (live.status === "idle" ? "آمادهٔ دریافت کار" : ""))}</span>
+      <div class="employee-direct">
+        <aside class="employee-direct-side">
+          <div class="employee-portrait">${employeePortraitSvg(agentId)}</div>
+          <div class="employee-direct-meta">
+            <div class="row"><span>وضعیت</span><strong>${escapeHtml(liveInfo.label)}</strong></div>
+            <div class="row"><span>فعالیت</span><strong>${escapeHtml(truncate(live.activity || "بدون فعالیت فعال", 44))}</strong></div>
+            <div class="row"><span>گام‌های ثبت‌شده</span><strong>${toFa(stats.steps || 0)}</strong></div>
+            <div class="row"><span>ابزار موفق</span><strong>${toFa(stats.tools_ok || 0)}</strong></div>
+          </div>
+          <div class="employee-progress">
+            <div class="employee-progress-head"><span>پیشرفت</span><span>${toFa(progress)}٪</span></div>
+            <div class="employee-progress-track"><span class="employee-progress-fill" style="width:${progress}%"></span></div>
+          </div>
+          <p class="employee-direct-note">این گفتگو حافظهٔ مستقل ${escapeHtml(shortEmployeeName(employee.name))} را دارد و به گفتگوی مدیر وصل نیست.</p>
+        </aside>
+        <section class="employee-direct-chat">
+          <div class="employee-chat-stream" id="employeeChatStream">
+            <p class="muted small">در حال خواندن تاریخچهٔ گفتگو…</p>
+          </div>
+          <div class="employee-chat-status" id="employeeChatStatus"></div>
+          <form class="employee-chat-form" id="employeeChatForm" autocomplete="off">
+            <button class="composer-voice" id="employeeChatVoice" type="button" title="پیام صوتی زنده" aria-label="میکروفون">
+              <span aria-hidden="true">◉</span>
+            </button>
+            <label class="sr-only" for="employeeChatInput">پیام مستقیم</label>
+            <textarea id="employeeChatInput" rows="2" maxlength="8000" placeholder="پیام مستقیم به ${escapeAttr(shortEmployeeName(employee.name))}… (Ctrl + Enter برای ارسال)"></textarea>
+            <button class="composer-send" type="submit" aria-label="ارسال پیام">↗</button>
+          </form>
+          <div class="employee-chat-foot">
+            <div class="employee-chat-modes" id="employeeChatModes">
+              <button type="button" data-employee-mode="chat" class="is-active">گفتگو</button>
+              <button type="button" data-employee-mode="task">دستور کاری</button>
+            </div>
+            <span class="employee-chat-hint" id="employeeChatHint">پاسخ مستقیم و زنده از خود کارمند</span>
+          </div>
+        </section>
       </div>
-      <div class="employee-progress">
-        <div class="employee-progress-head"><span>پیشرفت</span><span>${toFa(progress)}٪</span></div>
-        <div class="employee-progress-track"><span class="employee-progress-fill" style="width:${progress}%"></span></div>
-      </div>
-      <div class="employee-metrics">
-        <div><strong>${toFa(stats.steps || 0)}</strong><span>گام</span></div>
-        <div><strong>${toFa(stats.completed || 0)}</strong><span>کامل</span></div>
-        <div><strong>${toFa(stats.tools_ok || 0)}</strong><span>ابزار موفق</span></div>
-        <div><strong>${fmtDuration(stats.steps ? Math.round((stats.duration_ms || 0) / stats.steps) : 0)}</strong><span>میانگین گام</span></div>
-      </div>
-      <section class="employee-modal-block">
-        <span class="eyebrow">مهارت‌ها</span>
-        <div class="bubble-suggestions">${skillList}</div>
-      </section>
-      <section class="employee-modal-block">
-        <span class="eyebrow">ابزارهای در اختیار</span>
-        <ul class="employee-tool-list">${toolList}</ul>
-      </section>
-      <section class="employee-modal-block">
-        <span class="eyebrow">گزارش کارهای اخیر</span>
-        <div id="employeeModalReports" class="healing-issues">
-          <p class="muted small">در حال خواندن گزارش‌ها…</p>
-        </div>
-      </section>`;
+      <details class="employee-details">
+        <summary>پرونده، مهارت‌ها و گزارش‌های اخیر</summary>
+        <section class="employee-modal-block">
+          <span class="eyebrow">مهارت‌ها</span>
+          <div class="bubble-suggestions">${skillList}</div>
+        </section>
+        <section class="employee-modal-block">
+          <span class="eyebrow">ابزارهای در اختیار</span>
+          <ul class="employee-tool-list">${toolList}</ul>
+        </section>
+        <section class="employee-modal-block">
+          <span class="eyebrow">گزارش کارهای اخیر</span>
+          <div id="employeeModalReports" class="healing-issues">
+            <p class="muted small">در حال خواندن گزارش‌ها…</p>
+          </div>
+        </section>
+      </details>`;
     els.employeeModal.hidden = false;
     document.body.style.overflow = "hidden";
-    loadEmployeeReports(agentId);
+    bindEmployeeChat(agentId);
+    loadEmployeeChat(agentId);
+    if (record && window.history.state?.modal !== agentId) pushNav({ modal: agentId });
   }
 
   async function loadEmployeeReports(agentId) {
@@ -5056,7 +5925,7 @@
     }
     target.input.value = clean;
     if (state.voiceAutoSend && target.form) {
-      target.status.textContent = "ارسال پیام صوتی به مدیر…";
+      target.status.textContent = "در حال ارسال پیام صوتی…";
       target.form.requestSubmit();
     }
   }
