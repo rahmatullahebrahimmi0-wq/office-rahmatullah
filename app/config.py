@@ -55,6 +55,10 @@ class Settings:
     venice_api_key: str = ""
     venice_base_url: str = "https://api.venice.ai/api/v1"
     venice_model: str = "venice-uncensored"
+    venice_fallback_models: tuple[str, ...] = (
+        "venice-uncensored-1-2",
+        "deepseek-v3.2",
+    )
     gemini_api_key: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     gemini_model: str = "gemini-2.5-flash"
@@ -150,6 +154,9 @@ class Settings:
                 "VENICE_BASE_URL", "https://api.venice.ai/api/v1"
             ).rstrip("/"),
             venice_model=_env("VENICE_MODEL", "venice-uncensored"),
+            venice_fallback_models=_env_list(
+                "VENICE_FALLBACK_MODELS", "venice-uncensored-1-2,deepseek-v3.2"
+            ),
             gemini_api_key=_env("GEMINI_API_KEY"),
             gemini_base_url=_env(
                 "GEMINI_BASE_URL",

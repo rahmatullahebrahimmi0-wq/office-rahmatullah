@@ -147,7 +147,9 @@ uvicorn app.main:app --host 0.0.0.0 --port 12000
 | `GROQ_VOICE_MAX_TOKENS` | `700` | سقف توکن پاسخ فوری صوتی (برای سرعت). |
 | `VENICE_API_KEY` | خالی | کلید Venice AI (پشتیبان دوم). با خطای ۴۲۹ روی کلید بعدی می‌رود. |
 | `VENICE_BASE_URL` | `https://api.venice.ai/api/v1` | آدرس سازگار با OpenAI در Venice. |
-| `VENICE_MODEL` | `venice-uncensored` | مدل گفتگو در Venice. |
+| `VENICE_MODEL` | `venice-uncensored` | مدل گفتگو در Venice. اگر نام مدل در حساب نباشد، خودکار مدل بعدی امتحان می‌شود. |
+| `VENICE_FALLBACK_MODELS` | `venice-uncensored-1-2,deepseek-v3.2` | مدل‌های جایگزین Venice وقتی مدل اول با «model not found» رد شود. |
+| `VENICE_IMAGE_MODEL` | `flux-2-pro` | مدل تصویر Venice (فهرست کامل: `GET /api/v1/models?type=image`). |
 | `GEMINI_API_KEY` | خالی | کلید Google Gemini (پشتیبان سوم) از مسیر سازگار با OpenAI. |
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | آدرس OpenAI-compatible گوگل. |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | مدل گفتگو در Gemini. |

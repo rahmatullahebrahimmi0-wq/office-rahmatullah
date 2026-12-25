@@ -33,7 +33,8 @@
 | `06-blender-mpfb` | PARTIAL | نصب Blender/افزونه منطق دارد؛ در این محیط Blender اجرا نشد |
 | `07-gltf` optimize | REAL | نصب و اجرای `gltf-transform` روی فایل نمونه در همین محیط |
 | KTX2 (`etc1s`) | WAITING | نیازمند `toktx` از KTX-Software |
-| `08-assets-venice` تصویر | WAITING | نیازمند `VENICE_API_KEY` واقعی |
+| `08-assets-venice` تصویر | REAL | کلید Venice معتبر (۱۴۸ مدل متنی، ۵۵ مدل تصویری) و در برنامه فعال؛ ولی اعتبار حساب صفر است و پاسخ ۴۰۲ می‌آید |
+| زنجیرهٔ مدل Venice در چت | REAL | مدل ناموجود → مدل جایگزین بعدی؛ ۴۲۹/۴۰۲ → تعویض فوری ارائه‌دهنده (`tests/test_llm_failover.py`) |
 | اجرای تصویر دسته‌ای بدون گوشی | REAL | صف سمت سرور؛ فایل‌ها در `data/workspace/images/<job>/` |
 | `scripts/gen_companions.sh` (SFW) | REAL | با `--provider pollinations` تصویر واقعی ساخته شد؛ `--provider venice` نیازمند اعتبار |
 | ارائه‌دهندهٔ تصویر Venice در برنامه | REAL | `app/images.py`: venice → cloudflare → pollinations؛ تست `tests/test_images_venice.py` |

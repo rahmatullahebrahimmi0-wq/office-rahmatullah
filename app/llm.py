@@ -88,6 +88,8 @@ class LLMClient:
         self._pollinations_lock = asyncio.Lock()
         self._next_pollinations_at = 0.0
         self._groq_dead_models: set[str] = set()
+        self._venice_active_model = ""
+        self._venice_dead_models: set[str] = set()
         self._groq_active_model = ""
         self._cooldowns: dict[tuple[str, str], float] = {}
         self._cooldown_lock = threading.Lock()
@@ -121,7 +123,7 @@ class LLMClient:
         if provider == "groq":
             return self._groq_active_model or self.settings.groq_model
         if provider == "venice":
-            return self.settings.venice_model
+            return self._venice_active_model or self.settings.venice_model
         if provider == "gemini":
             return self.settings.gemini_model
         if provider == "openrouter":
@@ -131,6 +133,13 @@ class LLMClient:
     def groq_models(self) -> list[str]:
         models: list[str] = []
         for model in (self.settings.groq_model, *self.settings.groq_fallback_models):
+            if model and model not in models:
+                models.append(model)
+        return models
+
+    def venice_models(self) -> list[str]:
+        models: list[str] = []
+        for model in (self.settings.venice_model, *self.settings.venice_fallback_models):
             if model and model not in models:
                 models.append(model)
         return models
@@ -159,6 +168,8 @@ class LLMClient:
             "groq_stt_configured": bool(key_counts["groq"]),
             "venice_configured": bool(key_counts["venice"]),
             "venice_model": self.settings.venice_model,
+            "venice_active_model": self._venice_active_model or self.settings.venice_model,
+            "venice_fallback_models": list(self.settings.venice_fallback_models),
             "gemini_configured": bool(key_counts["gemini"]),
             "gemini_model": self.settings.gemini_model,
             "openrouter_configured": bool(key_counts["openrouter"]),
@@ -357,7 +368,7 @@ class LLMClient:
         if provider == "venice":
             return (
                 f"{self.settings.venice_base_url}/chat/completions",
-                model or self.settings.venice_model,
+                model or self._venice_active_model or self.settings.venice_model,
                 {"Authorization": f"Bearer {api_key}"},
             )
         if provider == "gemini":
@@ -394,11 +405,41 @@ class LLMClient:
         if provider == "pollinations":
             async with self._pollinations_lock:
                 return await self._call_once(provider, messages, temperature, max_tokens)
+        if provider == "venice":
+            return await self._call_venice(messages, temperature, max_tokens, api_key=api_key)
         if provider != "groq":
             return await self._call_once(
                 provider, messages, temperature, max_tokens, api_key=api_key
             )
         return await self._call_groq(messages, temperature, max_tokens, api_key=api_key)
+
+    async def _call_venice(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+        *,
+        api_key: str,
+    ) -> LLMReply:
+        errors: list[str] = []
+        for model in self.venice_models():
+            if model in self._venice_dead_models:
+                continue
+            try:
+                reply = await self._call_once(
+                    "venice", messages, temperature, max_tokens, model=model, api_key=api_key
+                )
+            except _ModelUnavailable as exc:
+                self._venice_dead_models.add(model)
+                errors.append(f"{model}: {exc}")
+                logger.info("Venice model %s is unavailable, trying the next one", model)
+                continue
+            self._venice_active_model = model
+            return reply
+        raise LLMError(
+            "مدل‌های Venice در دسترس نیستند. "
+            + (" | ".join(errors[-2:]) if errors else "همهٔ مدل‌ها رد شده‌اند.")
+        )
 
     async def _call_groq(
         self,
