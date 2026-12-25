@@ -166,3 +166,18 @@ def test_employees_and_tasks_api_expose_status_memory_and_history(settings):
         assert status["worker"]["online"] is True
         assert status["runtime"]["storage"]["engine"] == "sqlite"
         assert status["scheduler"]["independent_of_client"] is True
+
+
+
+def test_all_seven_virtual_employees_have_distinct_adult_fictional_women_profiles():
+    from app.employees import EMPLOYEES
+
+    assert len(EMPLOYEES) == 7
+    names = [employee.name for employee in EMPLOYEES]
+    assert len(set(names)) == 7
+    for employee in EMPLOYEES:
+        prompt = employee.system_prompt()
+        assert "زنِ بالغ" in prompt
+        assert "شخصیت‌های کاملاً خیالی" in prompt
+        assert employee.department
+        assert employee.role
